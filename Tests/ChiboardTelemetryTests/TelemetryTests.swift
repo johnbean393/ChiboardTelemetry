@@ -325,6 +325,9 @@ final class TelemetryTests: XCTestCase {
             .e2e200To350: 900, .e2e2000To5000: 4, .gen100To200: 2_600, .prefixReused: 3_050, .prefill1000To3000: 12,
             .tps40To80: 3_000, .promptTokens2048To4096: 2_800, .convWithScreenshot: 2_900, .keyEngineUnder5: 3_800,
             .keyEngine50To150: 3, .sessionsDiscarded: 1, .engineLaunches: 2, .watchdogRestarts: 1,
+            .waiting200To350: 2_300, .waiting1000To2000: 600, .superseded0: 2_100, .superseded3To5: 700,
+            .modelQueueUnder5: 2_700, .modelQueue300To1000: 40, .screen200To350: 2_500, .screen1000To2000: 30,
+            .applyUnder5: 2_400, .apply50To150: 130,
         ])
         let config = TelemetryConfigSnapshot(region: .cn, values: [
             .settingConversionDelayMs: 50, .settingSwitchHUD: 1, .settingLookupCalls: 1,

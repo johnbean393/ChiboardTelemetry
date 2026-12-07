@@ -65,7 +65,14 @@ The four engine events carry which model ran and on what class of Mac:
   the dimensions, and the fields of `PERFORMANCE_METRICS`: conversions by
   outcome, prompt shape, and failure category; end-to-end and model-call
   timings, prefill time, tokens per second, and prompt size, each as counts
-  in fixed buckets; conversions with and without a screenshot, and under
+  in fixed buckets; where a conversion's time goes outside the model, as
+  counts in fixed buckets: the time from the first key a line had not yet
+  shown to the line showing its conversion (`waiting_*`), how many model
+  calls typing cancelled before it (`superseded_*`), how long a model call
+  waited for the model's earlier work (`model_queue_*`), how long the app
+  took to show a conversion sent to it (`apply_*`), and the time from the
+  last key to the app showing it (`screen_*`), never which app it was;
+  conversions with and without a screenshot, and under
   thermal pressure or Low Power Mode; how long the engine took to answer
   keys, in buckets; lines the input method committed without the engine;
   engine launches, unclean exits, and watchdog restarts.

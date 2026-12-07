@@ -258,6 +258,51 @@ public enum TelemetryPerformanceMetric: String, TelemetryMetric {
     case gen1000To2000 = "gen_1000_2000"
     case gen2000To5000 = "gen_2000_5000"
     case gen5000Plus = "gen_5000_plus"
+    // From the first edit the line had not shown to the line showing its
+    // conversion: `e2e` starts at the last edit, so this also counts the
+    // conversions that typing cancelled on the way.
+    case waitingUnder100 = "waiting_lt100"
+    case waiting100To200 = "waiting_100_200"
+    case waiting200To350 = "waiting_200_350"
+    case waiting350To600 = "waiting_350_600"
+    case waiting600To1000 = "waiting_600_1000"
+    case waiting1000To2000 = "waiting_1000_2000"
+    case waiting2000To5000 = "waiting_2000_5000"
+    case waiting5000Plus = "waiting_5000_plus"
+    // Model calls typing cancelled before a conversion showed, per
+    // conversion shown.
+    case superseded0 = "superseded_0"
+    case superseded1 = "superseded_1"
+    case superseded2 = "superseded_2"
+    case superseded3To5 = "superseded_3_5"
+    case superseded6To10 = "superseded_6_10"
+    case superseded11Plus = "superseded_11_plus"
+    // How long a model call waited for the model's earlier work, in
+    // milliseconds.
+    case modelQueueUnder5 = "model_queue_lt5"
+    case modelQueue5To20 = "model_queue_5_20"
+    case modelQueue20To100 = "model_queue_20_100"
+    case modelQueue100To300 = "model_queue_100_300"
+    case modelQueue300To1000 = "model_queue_300_1000"
+    case modelQueue1000Plus = "model_queue_1000_plus"
+    // From the last edit to the app showing the conversion: keystroke to
+    // screen.
+    case screenUnder100 = "screen_lt100"
+    case screen100To200 = "screen_100_200"
+    case screen200To350 = "screen_200_350"
+    case screen350To600 = "screen_350_600"
+    case screen600To1000 = "screen_600_1000"
+    case screen1000To2000 = "screen_1000_2000"
+    case screen2000To5000 = "screen_2000_5000"
+    case screen5000Plus = "screen_5000_plus"
+    // How long the app took to show a conversion sent to it, in
+    // milliseconds.
+    case applyUnder5 = "apply_lt5"
+    case apply5To16 = "apply_5_16"
+    case apply16To50 = "apply_16_50"
+    case apply50To150 = "apply_50_150"
+    case apply150To300 = "apply_150_300"
+    case apply300Plus = "apply_300_plus"
     case prefixReused = "prefix_reused"
     case prefillUnder50 = "prefill_lt50"
     case prefill50To200 = "prefill_50_200"
