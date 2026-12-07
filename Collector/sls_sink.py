@@ -51,6 +51,9 @@ class SLSSink:
         endpoint = os.environ.get("CHIBOARD_SLS_ENDPOINT", "cn-hongkong-intranet.log.aliyuncs.com")
         self.project = os.environ["CHIBOARD_SLS_PROJECT"]
         self.logstore = os.environ.get("CHIBOARD_SLS_LOGSTORE", "events")
+        # Daily summaries without their installation, kept longer than the
+        # records. Unset, none are stored.
+        self.rollup_logstore = os.environ.get("CHIBOARD_SLS_ROLLUP_LOGSTORE", "")
         self.credential_key = (credentials.access_key_id, credentials.security_token)
         self.client = LogClient(
             endpoint,
@@ -60,6 +63,13 @@ class SLSSink:
         )
 
     def put(self, rows: Iterable[dict[str, str]]) -> None:
+        self._put(self.logstore, rows)
+
+    def put_rollups(self, rows: Iterable[dict[str, str]]) -> None:
+        if getattr(self, "rollup_logstore", ""):
+            self._put(self.rollup_logstore, rows)
+
+    def _put(self, logstore: str, rows: Iterable[dict[str, str]]) -> None:
         items = [
             LogItem(
                 timestamp=int(time.time()),
@@ -72,7 +82,7 @@ class SLSSink:
             self.client.put_logs(
                 PutLogsRequest(
                     project=self.project,
-                    logstore=self.logstore,
+                    logstore=logstore,
                     topic="",
                     source="chiboard_collector",
                     logitems=items,

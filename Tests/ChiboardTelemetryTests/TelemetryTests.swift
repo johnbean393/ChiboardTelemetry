@@ -39,7 +39,7 @@ final class TelemetryTests: XCTestCase {
         let first = try XCTUnwrap(fixture.store.setState(.enabled))
         XCTAssertEqual(fixture.store.state, .enabled)
         XCTAssertEqual(fixture.store.installationID, first)
-        XCTAssertEqual(fixture.store.privacyNoticeVersion, 1)
+        XCTAssertEqual(fixture.store.privacyNoticeVersion, 2)
 
         let reloaded = TelemetryConsentStore(
             defaults: fixture.defaults,
@@ -270,7 +270,7 @@ final class TelemetryTests: XCTestCase {
         )
 
         let crash = TelemetryRecord(name: .crash, fields: [
-            .init(key: .schemaVersion, value: "2"),
+            .init(key: .schemaVersion, value: "3"),
             .init(key: .processRole, value: "input_method"),
             .init(key: .release, value: "1.2.3+45"),
             .init(key: .macOSVersion, value: "14.6"),
@@ -299,6 +299,203 @@ final class TelemetryTests: XCTestCase {
         XCTAssertEqual(terms.canonicalJSON, try fixtureJSON(named: "term-summary"))
     }
 
+    private static let dimensions = TelemetryEngineDimensions(
+        modelMajor: 1, modelMinor: 2, modelRevision: 0, modelQuantization: 6, contract: 4,
+        chipGeneration: 3, chipTier: .pro, memoryGigabytes: 36)
+
+    private static let context = TelemetryRecordContext(
+        role: .inputMethod, release: "1.2.3+45", macOSVersion: "14.6", environment: .production)
+
+    /// One record of each schema 3 event, with a few fields set.
+    private static var summaryRecords: [(name: String, record: TelemetryRecord)] {
+        let typing = TelemetryTypingSummary(
+            counts: .init([
+                .lines: 120, .commitReturn: 80, .commitKey: 30, .commitClick: 10, .charsHan: 1_400, .charsLatin: 60,
+                .keysTyped: 3_900, .keysBackspace: 140, .lineChars6To10: 50, .lineChars11To20: 70, .linesCorrected: 14,
+                .picksLine: 11, .picksDocument: 2, .retypes: 3, .pickRow2: 9, .pickRow3: 2, .fixDe: 2, .fixTa: 1,
+                .fixWordKnown: 7, .fixWordUnknown: 3, .wordsFullPinyin: 600, .wordsInitials: 40, .keyGap100To150: 2_000,
+                .contextChars101To500: 90, .linesContextNone: 5, .lookupCalls: 12, .keepsPicked: 11, .restores: 1,
+                .switchedToLatin: 9,
+            ]),
+            appLines: [.wechat: 70, .safari: 20, .other: 30],
+            correctedLines: [.chat: 9, .browser: 2, .other: 3])
+        let performance = TelemetryCounts<TelemetryPerformanceMetric>([
+            .convApplied: 3_100, .convStale: 420, .convCancelled: 380, .convFailed: 2, .convRejected: 6,
+            .convShapePlain: 3_400, .convShapeIsland: 90, .convFailInvalidCompletion: 2, .e2e100To200: 2_000,
+            .e2e200To350: 900, .e2e2000To5000: 4, .gen100To200: 2_600, .prefixReused: 3_050, .prefill1000To3000: 12,
+            .tps40To80: 3_000, .promptTokens2048To4096: 2_800, .convWithScreenshot: 2_900, .keyEngineUnder5: 3_800,
+            .keyEngine50To150: 3, .sessionsDiscarded: 1, .engineLaunches: 2, .watchdogRestarts: 1,
+        ])
+        let config = TelemetryConfigSnapshot(region: .cn, values: [
+            .settingConversionDelayMs: 50, .settingSwitchHUD: 1, .settingLookupCalls: 1,
+            .settingTypingHistory: 1, .settingAppLanguageZh: 1, .settingFuzzyZZh: 1, .settingFuzzyNL: 1,
+            .settingProfileJob: 1, .screenRecordingGranted: 1, .memoryPolicyFull: 1, .lookupToolsActive: 1,
+            .visionActive: 1, .profilePrefillTps: 1_450, .profileDecodeTps: 96, .profileCandidateMs: 310,
+            .poolEntriesBucket: 12_345, .installAgeDaysBucket: 45,
+        ])
+        let replay = TelemetryCounts<TelemetryReplayMetric>([
+            .replayProtocol: 1, .replayLines: 100, .replayExact: 81, .replayChars: 1_180, .replayCharErrors: 31,
+            .replayCorrectedLines: 12, .replayCorrectedExact: 5, .replayCorrectedChars: 150,
+            .replayCorrectedCharErrors: 11, .replayOneCharOff: 13, .replayOtherModelLines: 40, .replayMsPerLine: 1_900,
+        ])
+        return [
+            ("typing-summary", TelemetryRecordFactory.make(event: .typingSummary(dimensions, typing), context: context)),
+            ("performance-summary",
+             TelemetryRecordFactory.make(event: .performanceSummary(dimensions, performance), context: context)),
+            ("config-snapshot", TelemetryRecordFactory.make(event: .configSnapshot(dimensions, config), context: context)),
+            ("replay-score", TelemetryRecordFactory.make(event: .replayScore(dimensions, replay), context: context)),
+            ("model-download-result", TelemetryRecordFactory.make(
+                event: .modelDownloadResult(source: .mirror, result: .failed, seconds: 912, error: .network, background: true),
+                context: context)),
+            ("setup-milestone-documents", TelemetryRecordFactory.make(
+                event: .setupMilestone(.documentsComplete, result: .skipped), context: context)),
+        ]
+    }
+
+    func testSchema3EventSnapshots() throws {
+        for (name, record) in Self.summaryRecords {
+            // After changing a schema 3 event on purpose, this rewrites its golden payload for review.
+            if ProcessInfo.processInfo.environment["CHIBOARD_TELEMETRY_WRITE_FIXTURES"] == "1" {
+                try Data((record.canonicalJSON + "\n").utf8).write(to: fixtureURL(named: name))
+            }
+            XCTAssertEqual(record.canonicalJSON, try fixtureJSON(named: name), name)
+        }
+    }
+
+    func testSchema3SummariesHaveExactNumericFieldSets() throws {
+        let common: Set = ["event", "schema_version", "process_role", "release", "macos_version", "environment"]
+        let dimensions: Set = ["model_major", "model_minor", "model_revision", "model_quant", "contract",
+                               "chip_generation", "chip_tier", "memory_gb"]
+        let day: Set = ["window_seconds"]
+        let expected: [String: Set<String>] = [
+            "typing-summary": common.union(dimensions).union(day)
+                .union(TelemetryTypingMetric.allCases.map(\.rawValue))
+                .union(TelemetryAppID.allCases.map(\.fieldName))
+                .union(TelemetryAppCategory.allCases.map(\.fieldName)),
+            "performance-summary": common.union(dimensions).union(day)
+                .union(TelemetryPerformanceMetric.allCases.map(\.rawValue)),
+            "config-snapshot": common.union(dimensions).union(day).union(["region"])
+                .union(TelemetryConfigMetric.allCases.map(\.rawValue)),
+            "replay-score": common.union(dimensions).union(TelemetryReplayMetric.allCases.map(\.rawValue)),
+        ]
+        let enumerated: Set = ["event", "process_role", "release", "macos_version", "environment", "chip_tier", "region"]
+        for (name, record) in Self.summaryRecords {
+            guard let fields = expected[name] else { continue }
+            let data = try XCTUnwrap(record.canonicalJSON.data(using: .utf8))
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: String])
+            XCTAssertEqual(Set(object.keys), fields, name)
+            XCTAssertEqual(object["schema_version"], "3")
+            for (key, value) in object where !enumerated.contains(key) {
+                XCTAssertTrue(!value.isEmpty && value.allSatisfy { $0.isASCII && $0.isNumber }, "\(name) \(key)")
+            }
+        }
+        XCTAssertEqual(TelemetryAppID.allCases.count, 52)
+        XCTAssertEqual(Set(TelemetryAppID.allCases.map(\.category)), Set(TelemetryAppCategory.allCases))
+    }
+
+    func testSchema3ValuesAreClampedToTheCollectorsBounds() {
+        let dimensions = TelemetryEngineDimensions(
+            modelMajor: -1, modelMinor: 200, modelRevision: 1031, modelQuantization: 7, contract: 6,
+            chipGeneration: 4, chipTier: .max, memoryGigabytes: 18)
+        XCTAssertEqual(dimensions.modelMajor, 0)
+        XCTAssertEqual(dimensions.modelMinor, 99)
+        XCTAssertEqual(dimensions.modelQuantization, 0)
+        XCTAssertEqual(dimensions.contract, 0)
+        XCTAssertEqual(dimensions.memoryGigabytes, 16)
+
+        let counts = TelemetryCounts<TelemetryTypingMetric>([.lines: -3, .keysTyped: Int64.max])
+        XCTAssertEqual(counts[.lines], 0)
+        XCTAssertEqual(counts[.keysTyped], Int64(Int32.max))
+
+        let config = TelemetryConfigSnapshot(region: .other, values: [
+            .settingTraditional: 7, .settingConversionDelayMs: 900, .settingProfileJob: 5,
+            .poolEntriesBucket: 999, .installAgeDaysBucket: 400,
+        ])
+        XCTAssertEqual(config.values[.settingTraditional], 1)
+        XCTAssertEqual(config.values[.settingConversionDelayMs], 500)
+        XCTAssertEqual(config.values[.settingProfileJob], 1)
+        XCTAssertEqual(config.values[.poolEntriesBucket], 100)
+        XCTAssertEqual(config.values[.installAgeDaysBucket], 365)
+
+        let replay = TelemetryCounts<TelemetryReplayMetric>([.replayMsPerLine: 9_000_000, .replayProtocol: 500])
+        XCTAssertEqual(replay[.replayMsPerLine], 600_000)
+        XCTAssertEqual(replay[.replayProtocol], 99)
+
+        let record = TelemetryRecordFactory.make(
+            event: .modelDownloadResult(source: .primary, result: .success, seconds: 99_999_999, error: .none,
+                                        background: false),
+            context: Self.context)
+        XCTAssertEqual(record.fields.first { $0.key == .seconds }?.value, "604800")
+    }
+
+    /// Someone who opted in under the first notice keeps sending what it
+    /// described, and none of schema 3, until they accept the current one.
+    func testSchema3IsSentOnlyUnderTheNoticeThatDescribesIt() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanUp() }
+        fixture.store.setState(.enabled)
+        fixture.defaults.set(1, forKey: "telemetryPrivacyNoticeVersion")
+        XCTAssertTrue(fixture.store.needsNoticeReview)
+        XCTAssertTrue(fixture.store.permits(noticeVersion: 1))
+        XCTAssertFalse(fixture.store.permits(noticeVersion: 2))
+
+        let events: [TelemetryEvent] = [
+            .typingSummary(Self.dimensions, .init(counts: .init([.lines: 1]))),
+            .performanceSummary(Self.dimensions, .init([.convApplied: 1])),
+            .configSnapshot(Self.dimensions, .init(region: .cn, values: [:])),
+            .replayScore(Self.dimensions, .init([.replayLines: 1])),
+            .modelDownloadResult(source: .primary, result: .success, seconds: 1, error: .none, background: false),
+            .setupMilestone(.documentsComplete, result: .success),
+            .setupMilestone(.screenRecordingComplete, result: .success),
+        ]
+        let earlier = RecordingTelemetryBackend()
+        let client = makeEnabledClient(store: fixture.store, backend: earlier)
+        client.start(role: .inputMethod)
+        events.forEach(client.record)
+        client.record(.termSummary(.init([.fireKeyMatches: 3])))
+        client.record(.setupMilestone(.modelReady, result: .success))
+        XCTAssertTrue(client.stop(timeout: 1))
+        XCTAssertEqual(earlier.records.map(\.name), [.termSummary, .setupMilestone])
+
+        // Declining the prompt keeps the earlier scope, and stops the prompt; Settings still offers the notice.
+        XCTAssertTrue(fixture.store.shouldPromptForNoticeReview)
+        fixture.store.declineCurrentNotice()
+        XCTAssertFalse(fixture.store.shouldPromptForNoticeReview)
+        XCTAssertTrue(fixture.store.needsNoticeReview)
+        XCTAssertFalse(fixture.store.permits(noticeVersion: 2))
+
+        let identifier = fixture.store.installationID
+        fixture.store.acceptCurrentNotice()
+        XCTAssertFalse(fixture.store.shouldPromptForNoticeReview)
+        XCTAssertFalse(fixture.store.needsNoticeReview)
+        XCTAssertEqual(fixture.store.privacyNoticeVersion, TelemetryConsentStore.currentNoticeVersion)
+        XCTAssertEqual(fixture.store.installationID, identifier, "accepting the notice keeps the identifier")
+
+        let current = RecordingTelemetryBackend()
+        let accepted = makeEnabledClient(store: fixture.store, backend: current)
+        accepted.start(role: .inputMethod)
+        events.forEach(accepted.record)
+        XCTAssertTrue(accepted.stop(timeout: 1))
+        XCTAssertEqual(current.records.map(\.name), [
+            .typingSummary, .performanceSummary, .configSnapshot, .replayScore, .modelDownloadResult,
+            .setupMilestone, .setupMilestone,
+        ])
+    }
+
+    func testAcceptingTheNoticeDoesNothingWhileSharingIsOff() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanUp() }
+        fixture.store.acceptCurrentNotice()
+        XCTAssertEqual(fixture.store.state, .unset)
+        XCTAssertNil(fixture.store.privacyNoticeVersion)
+        XCTAssertFalse(fixture.store.needsNoticeReview)
+        XCTAssertFalse(fixture.store.permits(noticeVersion: 1))
+        fixture.store.setState(.disabled)
+        fixture.store.acceptCurrentNotice()
+        XCTAssertEqual(fixture.store.state, .disabled)
+        XCTAssertNil(fixture.store.installationID)
+    }
+
     func testTermSummaryIsNumericOnlyWithAnExactFieldSet() throws {
         let context = TelemetryRecordContext(role: .inputMethod, release: "1.0+1", macOSVersion: "15.0",
                                              environment: .test)
@@ -310,7 +507,7 @@ final class TelemetryTests: XCTestCase {
         let common: Set = ["event", "schema_version", "process_role", "release", "macos_version", "environment"]
         XCTAssertEqual(Set(object.keys), common.union(["window_seconds"]).union(TelemetryTermMetric.allCases.map(\.rawValue)))
         XCTAssertEqual(object["event"], "term_summary")
-        XCTAssertEqual(object["schema_version"], "2")
+        XCTAssertEqual(object["schema_version"], "3")
         XCTAssertEqual(object["window_seconds"], "86400")
         for metric in TelemetryTermMetric.allCases {
             let value = try XCTUnwrap(object[metric.rawValue])
@@ -350,7 +547,15 @@ final class TelemetryTests: XCTestCase {
             "error_code", "milestone", "result", "event",
             "crash_id", "signal_name", "signal_code", "raw_signature",
             "frame_count", "frames",
+            "model_major", "model_minor", "model_revision", "model_quant", "contract",
+            "chip_generation", "chip_tier", "memory_gb", "region", "source", "seconds", "error", "background",
         ]).union(TelemetryTermMetric.allCases.map(\.rawValue))
+            .union(TelemetryTypingMetric.allCases.map(\.rawValue))
+            .union(TelemetryPerformanceMetric.allCases.map(\.rawValue))
+            .union(TelemetryConfigMetric.allCases.map(\.rawValue))
+            .union(TelemetryReplayMetric.allCases.map(\.rawValue))
+            .union(TelemetryAppID.allCases.map(\.fieldName))
+            .union(TelemetryAppCategory.allCases.map(\.fieldName))
         let banned = Set([
             "text", "typed_text", "pinyin", "context", "key_data", "path",
             "filename", "bundle_id", "client_bundle_id", "custom_term",
@@ -382,10 +587,11 @@ final class TelemetryTests: XCTestCase {
                 context: context
             ),
             TelemetryRecordFactory.make(event: .termSummary(.init([.termsLearnedChinese: 2])), context: context),
-        ]
+        ] + Self.summaryRecords.map(\.record)
 
         XCTAssertEqual(Set(TelemetryRecordName.allCases), [
             .usageSummary, .modelLoadResult, .setupMilestone, .termSummary, .crash,
+            .typingSummary, .performanceSummary, .configSnapshot, .replayScore, .modelDownloadResult,
         ])
         for record in records {
             let data = try XCTUnwrap(record.canonicalJSON.data(using: .utf8))
@@ -421,17 +627,18 @@ final class TelemetryTests: XCTestCase {
         XCTAssertNotNil(TelemetryPrivacyNotice.privacyManifestURL)
     }
 
+    private func fixtureURL(named name: String) -> URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Contract/Fixtures", isDirectory: true)
+            .appendingPathComponent(name)
+            .appendingPathExtension("json")
+    }
+
     private func fixtureJSON(named name: String) throws -> String {
-        let packageRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let data = try Data(
-            contentsOf: packageRoot
-                .appendingPathComponent("Contract/Fixtures", isDirectory: true)
-                .appendingPathComponent(name)
-                .appendingPathExtension("json")
-        )
+        let data = try Data(contentsOf: fixtureURL(named: name))
         let object = try JSONSerialization.jsonObject(with: data)
         let canonical = try JSONSerialization.data(
             withJSONObject: object,

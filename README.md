@@ -18,9 +18,15 @@ contributions require a separate written license from the copyright holder.
   signing key, and queued reports.
 - The collector rejects unknown schemas, events, and fields.
 - Neither the client nor collector records typed text, Pinyin, conversions,
-  custom terms, files, applications, screenshots, diagnostic logs, or source
+  custom terms, files, window titles, screenshots, diagnostic logs, or source
   IP addresses. The daily special-term summary is counts only: never a term,
   its keys, its examples, or a hash of them.
+- The daily typing, performance, and settings summaries and the replay score
+  are counts, timings in fixed buckets, and fixed cases. An app is one of a
+  fixed list of 52 app IDs, and every other app is `other`; no bundle
+  identifier is recorded.
+- A user who opted in under an earlier privacy notice sends only what that
+  notice described until they accept the current one.
 
 See [PRIVACY.md](PRIVACY.md) for the wire contract and retention policy.
 

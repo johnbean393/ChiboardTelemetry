@@ -6,6 +6,11 @@ enum TelemetryRecordName: String, CaseIterable {
     case setupMilestone = "setup_milestone"
     case termSummary = "term_summary"
     case crash
+    case typingSummary = "typing_summary"
+    case performanceSummary = "performance_summary"
+    case configSnapshot = "config_snapshot"
+    case replayScore = "replay_score"
+    case modelDownloadResult = "model_download_result"
 }
 
 enum TelemetryFieldKey: String, CaseIterable {
@@ -36,6 +41,19 @@ enum TelemetryFieldKey: String, CaseIterable {
     case rawSignature = "raw_signature"
     case frameCount = "frame_count"
     case frames
+    case modelMajor = "model_major"
+    case modelMinor = "model_minor"
+    case modelRevision = "model_revision"
+    case modelQuantization = "model_quant"
+    case contract
+    case chipGeneration = "chip_generation"
+    case chipTier = "chip_tier"
+    case memoryGigabytes = "memory_gb"
+    case region
+    case source
+    case seconds
+    case error
+    case background
 }
 
 /// A field is named by the fixed field keys, or for the special-term
@@ -54,12 +72,29 @@ struct TelemetryField: Equatable {
         self.value = String(value)
     }
 
+    init<Metric: TelemetryMetric>(metric: Metric, value: Int64) {
+        name = metric.rawValue
+        self.value = String(value)
+    }
+
+    init(app: TelemetryAppID, lines: Int64) {
+        name = app.fieldName
+        value = String(lines)
+    }
+
+    init(category: TelemetryAppCategory, corrected: Int64) {
+        name = category.fieldName
+        value = String(corrected)
+    }
+
     var key: TelemetryFieldKey? { TelemetryFieldKey(rawValue: name) }
 }
 
 struct TelemetryRecord: Equatable {
-    /// Version 2 added `term_summary`; the other events are unchanged.
-    static let schemaVersion = 2
+    /// Version 2 added `term_summary`, and version 3 the daily typing,
+    /// performance, and settings summaries, the replay score, and model
+    /// download results; the earlier events are unchanged.
+    static let schemaVersion = 3
 
     let name: TelemetryRecordName
     let fields: [TelemetryField]
@@ -142,6 +177,17 @@ enum TelemetryUploadEvent: Equatable {
     )
     case setupMilestone(TelemetrySetupMilestone, result: TelemetrySetupResult)
     case termSummary(TelemetryTermSummary)
+    case typingSummary(TelemetryEngineDimensions, TelemetryTypingSummary)
+    case performanceSummary(TelemetryEngineDimensions, TelemetryCounts<TelemetryPerformanceMetric>)
+    case configSnapshot(TelemetryEngineDimensions, TelemetryConfigSnapshot)
+    case replayScore(TelemetryEngineDimensions, TelemetryCounts<TelemetryReplayMetric>)
+    case modelDownloadResult(
+        source: TelemetryDownloadSource,
+        result: TelemetryDownloadResult,
+        seconds: Int,
+        error: TelemetryDownloadError,
+        background: Bool
+    )
 }
 
 enum TelemetryRecordFactory {
@@ -190,6 +236,48 @@ enum TelemetryRecordFactory {
             return TelemetryRecord(name: .termSummary, fields: common + [
                 .init(key: .windowSeconds, value: String(termSummaryWindowSeconds)),
             ] + TelemetryTermMetric.allCases.map { .init(metric: $0, value: summary[$0]) })
+        case let .typingSummary(dimensions, summary):
+            return TelemetryRecord(name: .typingSummary, fields: common + day + fields(dimensions)
+                + TelemetryTypingMetric.allCases.map { .init(metric: $0, value: summary.counts[$0]) }
+                + TelemetryAppID.allCases.map { .init(app: $0, lines: summary.appLines[$0] ?? 0) }
+                + TelemetryAppCategory.allCases.map { .init(category: $0, corrected: summary.correctedLines[$0] ?? 0) })
+        case let .performanceSummary(dimensions, counts):
+            return TelemetryRecord(name: .performanceSummary, fields: common + day + fields(dimensions)
+                + TelemetryPerformanceMetric.allCases.map { .init(metric: $0, value: counts[$0]) })
+        case let .configSnapshot(dimensions, snapshot):
+            return TelemetryRecord(name: .configSnapshot, fields: common + day + fields(dimensions)
+                + [.init(key: .region, value: snapshot.region.rawValue)]
+                + TelemetryConfigMetric.allCases.map { .init(metric: $0, value: snapshot.values[$0]) })
+        case let .replayScore(dimensions, counts):
+            return TelemetryRecord(name: .replayScore, fields: common + fields(dimensions)
+                + TelemetryReplayMetric.allCases.map { .init(metric: $0, value: counts[$0]) })
+        case let .modelDownloadResult(source, result, seconds, error, background):
+            return TelemetryRecord(name: .modelDownloadResult, fields: common + [
+                .init(key: .source, value: source.rawValue),
+                .init(key: .result, value: result.rawValue),
+                .init(key: .seconds, value: String(min(max(0, seconds), maximumDownloadSeconds))),
+                .init(key: .error, value: error.rawValue),
+                .init(key: .background, value: background ? "true" : "false"),
+            ])
         }
+    }
+
+    /// A week: a download that took longer is reported as one.
+    static let maximumDownloadSeconds = 7 * 86_400
+
+    /// Every daily summary covers a day, whatever its local length.
+    private static let day = [TelemetryField(key: .windowSeconds, value: String(termSummaryWindowSeconds))]
+
+    private static func fields(_ dimensions: TelemetryEngineDimensions) -> [TelemetryField] {
+        [
+            .init(key: .modelMajor, value: String(dimensions.modelMajor)),
+            .init(key: .modelMinor, value: String(dimensions.modelMinor)),
+            .init(key: .modelRevision, value: String(dimensions.modelRevision)),
+            .init(key: .modelQuantization, value: String(dimensions.modelQuantization)),
+            .init(key: .contract, value: String(dimensions.contract)),
+            .init(key: .chipGeneration, value: String(dimensions.chipGeneration)),
+            .init(key: .chipTier, value: dimensions.chipTier.rawValue),
+            .init(key: .memoryGigabytes, value: String(dimensions.memoryGigabytes)),
+        ]
     }
 }

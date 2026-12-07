@@ -12,7 +12,7 @@ from typing import Any
 
 from aliyun.log import LogException
 
-from schema import ValidationError, validate_signed_batch
+from schema import ROLLUP_EVENTS, ValidationError, validate_signed_batch
 from sls_sink import SLSSink, TemporaryCredentials
 
 
@@ -73,6 +73,15 @@ def _get_sink(context: Any) -> SLSSink:
     return _sink
 
 
+def _rollup(event_row: dict[str, str], received_at: int) -> dict[str, str]:
+    """A daily summary as it is kept past the records' expiry: its numbers,
+    with nothing that names the installation or the batch it came in, and
+    its arrival time cut to the day."""
+    row = dict(event_row)
+    row["received_day"] = time.strftime("%Y-%m-%d", time.gmtime(received_at))
+    return row
+
+
 def handler(event: bytes, context: Any) -> dict[str, Any]:
     """Handle only /health and signed POST /events requests.
 
@@ -111,6 +120,7 @@ def handler(event: bytes, context: Any) -> dict[str, Any]:
 
         received_at = str(int(time.time()))
         rows = []
+        rollups = []
         for event_row in batch.events:
             row = dict(event_row)
             row.update(
@@ -125,7 +135,16 @@ def handler(event: bytes, context: Any) -> dict[str, Any]:
                 }
             )
             rows.append(row)
-        _get_sink(context).put(rows)
+            if event_row["event"] in ROLLUP_EVENTS:
+                rollups.append(_rollup(event_row, int(received_at)))
+        sink = _get_sink(context)
+        sink.put(rows)
+        # Stored after the records: a failure here loses only the long-lived
+        # copy, and the client is not asked to send the batch again.
+        try:
+            sink.put_rollups(rollups)
+        except Exception:
+            pass
         return _response(202, {"accepted": True, "batch_id": batch.batch_id})
     except ValidationError as exc:
         return _response(400, {"accepted": False, "reason": exc.reason})

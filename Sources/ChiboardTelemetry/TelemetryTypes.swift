@@ -55,6 +55,18 @@ public enum TelemetrySetupMilestone: String, Codable, CaseIterable, Sendable {
     case shortcutsComplete = "shortcuts_complete"
     case specialTermsComplete = "special_terms_complete"
     case tutorialComplete = "tutorial_complete"
+    // Schema 3.
+    case screenRecordingComplete = "screen_recording_complete"
+    case documentsComplete = "documents_complete"
+
+    /// The privacy notice a user must have accepted for the milestone to be
+    /// sent: the pages schema 3 added are reported under its notice only.
+    var noticeVersion: Int {
+        switch self {
+        case .screenRecordingComplete, .documentsComplete: 2
+        default: 1
+        }
+    }
 }
 
 public enum TelemetrySetupResult: String, Codable, CaseIterable, Sendable {
@@ -236,6 +248,35 @@ public enum TelemetryEvent: Equatable, Sendable {
     case setupMilestone(TelemetrySetupMilestone, result: TelemetrySetupResult)
     /// A finished local day's special-term statistics, sent as one record.
     case termSummary(TelemetryTermSummary)
+    // Schema 3, sent only once the user has accepted the notice that
+    // describes them.
+    /// A finished local day's typing counts.
+    case typingSummary(TelemetryEngineDimensions, TelemetryTypingSummary)
+    /// A finished local day's conversion outcomes, timings, and stalls.
+    case performanceSummary(TelemetryEngineDimensions, TelemetryCounts<TelemetryPerformanceMetric>)
+    /// A finished local day's settings, as last measured.
+    case configSnapshot(TelemetryEngineDimensions, TelemetryConfigSnapshot)
+    /// How the loaded model converts lines typed before, replayed on the Mac.
+    case replayScore(TelemetryEngineDimensions, TelemetryCounts<TelemetryReplayMetric>)
+    case modelDownloadResult(
+        source: TelemetryDownloadSource,
+        result: TelemetryDownloadResult,
+        seconds: Int,
+        error: TelemetryDownloadError,
+        background: Bool
+    )
+
+    /// The privacy notice the user must have accepted for the event to be
+    /// recorded. Someone who opted in under an earlier notice keeps sending
+    /// what that notice described, and nothing more, until they accept the
+    /// current one.
+    public var noticeVersion: Int {
+        switch self {
+        case .usage, .modelLoadResult, .termSummary: 1
+        case let .setupMilestone(milestone, _): milestone.noticeVersion
+        case .typingSummary, .performanceSummary, .configSnapshot, .replayScore, .modelDownloadResult: 2
+        }
+    }
 }
 
 public protocol TelemetryReporting: AnyObject {

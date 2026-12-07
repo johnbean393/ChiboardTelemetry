@@ -147,7 +147,8 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
     public func record(_ event: TelemetryEvent) {
         queue.async { [weak self] in
             guard let self,
-                  self.consentStore.state.permitsCollection else { return }
+                  self.consentStore.state.permitsCollection,
+                  self.consentStore.permits(noticeVersion: event.noticeVersion) else { return }
             switch event {
             case let .usage(counter, count):
                 self.counters.increment(counter, by: count)
@@ -162,6 +163,22 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
                 self.reportLocked(.setupMilestone(milestone, result: result))
             case let .termSummary(summary):
                 self.reportLocked(.termSummary(summary))
+            case let .typingSummary(dimensions, summary):
+                self.reportLocked(.typingSummary(dimensions, summary))
+            case let .performanceSummary(dimensions, counts):
+                self.reportLocked(.performanceSummary(dimensions, counts))
+            case let .configSnapshot(dimensions, snapshot):
+                self.reportLocked(.configSnapshot(dimensions, snapshot))
+            case let .replayScore(dimensions, counts):
+                self.reportLocked(.replayScore(dimensions, counts))
+            case let .modelDownloadResult(source, result, seconds, error, background):
+                self.reportLocked(.modelDownloadResult(
+                    source: source,
+                    result: result,
+                    seconds: seconds,
+                    error: error,
+                    background: background
+                ))
             }
         }
     }

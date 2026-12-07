@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 
@@ -107,12 +108,31 @@ def main() -> None:
     if source_modules != {"ChiboardTelemetry"}:
         fail(f"Unexpected source module(s): {sorted(source_modules)}")
     fixtures = {path.stem for path in (ROOT / "Contract" / "Fixtures").glob("*.json")}
-    if fixtures != {"usage-summary", "model-load-result", "setup-milestone", "crash", "term-summary"}:
+    earlier = {"usage-summary", "model-load-result", "setup-milestone", "crash", "term-summary"}
+    schema_3 = {
+        "typing-summary",
+        "performance-summary",
+        "config-snapshot",
+        "replay-score",
+        "model-download-result",
+        "setup-milestone-documents",
+    }
+    if fixtures != earlier | schema_3:
         fail(f"Golden payload fixture set is incomplete: {sorted(fixtures)}")
-    # Earlier releases still send version 1, which the collector accepts.
+    # Earlier releases still send versions 1 and 2, which the collector accepts.
     legacy = {path.stem for path in (ROOT / "Contract" / "Fixtures" / "v1").glob("*.json")}
-    if legacy != {"usage-summary", "model-load-result", "setup-milestone", "crash"}:
+    if legacy != earlier - {"term-summary"}:
         fail(f"Version 1 fixture set is incomplete: {sorted(legacy)}")
+    version_2 = {path.stem for path in (ROOT / "Contract" / "Fixtures" / "v2").glob("*.json")}
+    if version_2 != earlier:
+        fail(f"Version 2 fixture set is incomplete: {sorted(version_2)}")
+    # A summary's golden payload is numbers and fixed cases: a fixture holding other text has no place here.
+    for name in schema_3 - {"model-download-result", "setup-milestone-documents"}:
+        payload = json.loads((ROOT / "Contract" / "Fixtures" / f"{name}.json").read_text())
+        named = {"event", "process_role", "release", "macos_version", "environment", "chip_tier", "region"}
+        for field, value in payload.items():
+            if field not in named and not (isinstance(value, str) and value.isascii() and value.isdigit()):
+                fail(f"{name} has a field that is not a number: {field}")
 
     print("Validated public audit scope, dependencies, private paths, binaries, and secrets.")
 

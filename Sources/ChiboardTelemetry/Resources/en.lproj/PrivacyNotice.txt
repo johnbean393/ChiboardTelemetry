@@ -2,9 +2,21 @@ Chiboard Anonymous Reports
 
 Sharing is optional and off by default.
 
-If enabled, Chiboard sends a random installation ID, basic app and system details, coarse usage totals, daily counts about your special terms, and sanitized crash data to Chiboard's private Alibaba Cloud service. Records expire within 30 days. The ID is not linked to an account.
+If enabled, Chiboard sends a random installation ID, basic app and system details, coarse usage totals, daily counts about your special terms, and sanitized crash data to Chiboard's private Alibaba Cloud service.
 
-Chiboard never sends anything you type, Pinyin, conversions, custom terms or their examples, file or app details, screenshots, network activity, or diagnostic logs.
+It also sends daily counts and measurements. They are numbers and fixed categories only:
+
+• Typing: how many lines, characters of each kind, and keys you type; how lines end; how often you pick a candidate, retype, or delete what Chiboard wrote; and each correction sorted into a fixed kind, such as 的/地/得.
+• Speed: how long conversions take, in fixed ranges; failures; and how often Chiboard stalls.
+• Keying: the share of words typed as full Pinyin or as initials, and the time between keys, in fixed ranges.
+• Your setup: which Chiboard model runs, the chip family and memory size of your Mac, your Chiboard settings, the region set in System Settings, and the size range of your personal pool.
+• Apps: how many lines you type in each app on a fixed list of about fifty well-known apps. Every other app is counted as "other".
+• A replay score: when your Mac is idle and plugged in, Chiboard converts some lines you typed before with the current model, on your Mac, and counts how many match what you kept. Only the counts are sent.
+• Whether model downloads succeed.
+
+Records expire within 30 days. Daily counts are kept for up to 13 months with the installation ID removed. The ID is not linked to an account.
+
+Chiboard never sends anything you type, Pinyin, conversions, custom terms or their examples, file names, window titles, the names of apps outside the fixed list, screenshots, network activity, or diagnostic logs.
 
 You can turn sharing off at any time. This stops future uploads and deletes the local ID and queue. Enabling it again creates a new ID.
 
