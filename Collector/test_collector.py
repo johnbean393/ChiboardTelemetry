@@ -328,6 +328,8 @@ class CollectorTests(unittest.TestCase):
         sink.rollup_logstore = "daily"
         sink.put_rollups([{"event": "typing_summary"}])
         self.assertEqual(sink.client.request.get_logstore(), "daily")
+        # Only the day survives: the log time is that day's UTC midnight.
+        self.assertEqual(int(sink.client.request.get_log_items()[0].get_time()) % 86400, 0)
 
 
 if __name__ == "__main__":

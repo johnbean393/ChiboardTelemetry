@@ -63,16 +63,18 @@ class SLSSink:
         )
 
     def put(self, rows: Iterable[dict[str, str]]) -> None:
-        self._put(self.logstore, rows)
+        self._put(self.logstore, rows, int(time.time()))
 
     def put_rollups(self, rows: Iterable[dict[str, str]]) -> None:
+        # A rollup outlives the records, so its log time, like its
+        # received_day, is only the UTC day it arrived.
         if getattr(self, "rollup_logstore", ""):
-            self._put(self.rollup_logstore, rows)
+            self._put(self.rollup_logstore, rows, int(time.time()) // 86400 * 86400)
 
-    def _put(self, logstore: str, rows: Iterable[dict[str, str]]) -> None:
+    def _put(self, logstore: str, rows: Iterable[dict[str, str]], timestamp: int) -> None:
         items = [
             LogItem(
-                timestamp=int(time.time()),
+                timestamp=timestamp,
                 contents=[(key, value) for key, value in sorted(row.items())],
             )
             for row in rows
