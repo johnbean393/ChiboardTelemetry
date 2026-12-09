@@ -42,7 +42,9 @@ public enum TelemetryChipTier: String, CaseIterable, Sendable {
 /// summary carries. The model is named by the numbers in its release name
 /// ("Chiboard 1.1 1031" is 1, 1, 1031), never by a file name or a path.
 public struct TelemetryEngineDimensions: Equatable, Sendable {
-    public static let quantizations: [Int] = [0, 4, 5, 6, 8]
+    /// A collector must accept a value before a release sends it: it rejects a
+    /// whole record over one it does not know (Contract/schema-v3.md).
+    public static let quantizations: [Int] = [0, 3, 4, 5, 6, 8]
     public static let contracts: [Int] = [0, 3, 4, 5]
     public static let memoryBuckets: [Int] = [0, 8, 16, 24, 32, 48, 64, 96, 128]
 

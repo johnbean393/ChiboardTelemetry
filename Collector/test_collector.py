@@ -15,12 +15,16 @@ from sls_sink import SLSSink
 
 
 class FakeSink:
-    def __init__(self, rollups_fail=False):
+    def __init__(self, rollups_fail=False, puts_failing=0):
         self.rows = []
         self.rollups = []
         self.rollups_fail = rollups_fail
+        self.puts_failing = puts_failing
 
     def put(self, rows):
+        if self.puts_failing:
+            self.puts_failing -= 1
+            raise RuntimeError("storage unavailable")
         self.rows.extend(rows)
 
     def put_rollups(self, rows):
@@ -58,8 +62,8 @@ def fixture_event(name, version=None):
         return json.load(handle)
 
 
-def signed_request(extra_event=None, event=None, events=None):
-    private = Ed25519PrivateKey.generate()
+def signed_request(extra_event=None, event=None, events=None, private=None):
+    private = private or Ed25519PrivateKey.generate()
     public = private.public_key().public_bytes(
         encoding=serialization.Encoding.Raw,
         format=serialization.PublicFormat.Raw,
@@ -235,6 +239,19 @@ class CollectorTests(unittest.TestCase):
             self.assertIn("invalid_event_value", response["body"])
         self.assertEqual(self.sink.rows, [])
 
+    def test_model_quant_accepts_q3_and_the_other_shipped_widths_only(self):
+        # Q3_K_M (3) was added after schema 3 shipped; this collector must be
+        # live before a release reports it, or every engine summary from a Mac
+        # running it is refused whole.
+        for name in ("typing-summary", "performance-summary", "config-snapshot", "replay-score"):
+            for quant in ("0", "3", "4", "5", "6", "8"):
+                response = self.call(signed_request({"model_quant": quant}, event=fixture_event(name)))
+                self.assertEqual(response["statusCode"], 202, (name, quant))
+            for quant in ("1", "2", "7", "16", "Q3_K_M"):
+                response = self.call(signed_request({"model_quant": quant}, event=fixture_event(name)))
+                self.assertEqual(response["statusCode"], 400, (name, quant))
+                self.assertIn("invalid_event_value", response["body"])
+
     def test_daily_summaries_are_also_kept_without_the_installation(self):
         kept = ("term-summary", "typing-summary", "performance-summary", "config-snapshot", "replay-score")
         for name in kept + ("usage-summary", "model-download-result", "crash", "setup-milestone"):
@@ -250,6 +267,27 @@ class CollectorTests(unittest.TestCase):
             event = dict(row)
             del event["received_day"]
             self.assertEqual(event, next(e for e in map(fixture_event, kept) if e["event"] == row["event"]))
+
+    def test_a_batch_whose_storing_failed_is_stored_when_retried(self):
+        self.sink = FakeSink(puts_failing=1)
+        index._sink = self.sink
+        request = signed_request(event=fixture_event("setup-milestone"))
+        self.assertEqual(self.call(request)["statusCode"], 503)
+        self.assertEqual(self.call(request)["statusCode"], 202)
+        self.assertEqual(len(self.sink.rows), 1)
+
+    def test_a_retry_of_a_stored_batch_is_acknowledged_and_not_stored_again(self):
+        request = signed_request(event=fixture_event("setup-milestone"))
+        self.assertEqual(self.call(request)["statusCode"], 202)
+        response = self.call(request)
+        self.assertEqual(response["statusCode"], 202)
+        self.assertEqual(json.loads(response["body"])["accepted"], True)
+        self.assertEqual(len(self.sink.rows), 1)
+
+    def test_the_rate_limit_still_applies_per_key(self):
+        private = Ed25519PrivateKey.generate()
+        responses = [self.call(signed_request(private=private))["statusCode"] for _ in range(13)]
+        self.assertEqual(responses, [202] * 12 + [429])
 
     def test_a_failed_rollup_does_not_fail_the_batch(self):
         self.sink = FakeSink(rollups_fail=True)

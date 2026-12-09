@@ -69,6 +69,7 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
 
     private var role: TelemetryProcessRole?
     private var backend: TelemetryBackend?
+    private var backendInstallationID: UUID?
     private var context: TelemetryRecordContext?
     private var counters = TelemetryUsageSummary()
     private var windowStartedAt: Date?
@@ -187,15 +188,21 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
         queue.async { [weak self] in self?.flushLocked() }
     }
 
+    /// Sends what is left and stops. Uploads already under way, the last
+    /// ones included, have until shortly before `timeout` to finish.
     @discardableResult
     public func stop(timeout: TimeInterval) -> Bool {
         let semaphore = DispatchSemaphore(value: 0)
+        let deadline = DispatchTime.now() + max(0, timeout)
+        // Stopping takes a moment after the wait; it should be done within the timeout.
+        let uploadDeadline = DispatchTime.now() + max(0, timeout - 0.05)
         queue.async { [weak self] in
             self?.flushLocked()
+            self?.backend?.waitForUploads(until: uploadDeadline)
             self?.stopBackendLocked()
             semaphore.signal()
         }
-        return semaphore.wait(timeout: .now() + max(0, timeout)) == .success
+        return semaphore.wait(timeout: deadline) == .success
     }
 
     private func reconcileConsentLocked() {
@@ -206,6 +213,12 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
             consentStore.purgeAllCaches()
             TelemetrySigningKeyStore.delete()
             return
+        }
+        // Sharing turned off and on again before this process heard: the
+        // backend still holds the earlier identifier, under which nothing may
+        // go any more. A new one takes its place.
+        if backend != nil, backendInstallationID != consentStore.currentInstallationID {
+            stopBackendLocked(discarding: true)
         }
         guard backend == nil,
               let role,
@@ -221,17 +234,26 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
             environment: runtime.environment
         )
         let candidate = backendFactory()
+        let consentStore = consentStore
+        // The input method runs all day: it also sends what Setup and
+        // Shortcuts, which may not open again for days, left queued.
+        let siblings = role == .inputMethod
+            ? TelemetryProcessRole.allCases.filter { $0 != role }.map(consentStore.cacheURL(for:))
+            : []
         let started = candidate.start(configuration: .init(
             collectorURL: runtime.collectorURL,
             installationID: identifier,
             role: role,
             release: context.release,
             environment: runtime.environment,
-            cacheURL: consentStore.cacheURL(for: role)
+            cacheURL: consentStore.cacheURL(for: role),
+            siblingCacheURLs: siblings,
+            currentInstallationID: { consentStore.currentInstallationID }
         ))
         guard started else { return }
         self.context = context
         backend = candidate
+        backendInstallationID = identifier
         let crashCapture = TelemetryCrashCapture()
         if let crash = crashCapture.start(
             cacheURL: consentStore.cacheURL(for: role),
@@ -269,9 +291,14 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
         windowStartedAt = endedAt
     }
 
+    /// Queues the record and starts sending it at once. A process may not
+    /// live until the next regular flush: Setup is open for minutes and ends
+    /// with a logout or a quit, so its milestones would otherwise wait in its
+    /// queue for the next time it is opened, and expire there.
     private func reportLocked(_ event: TelemetryUploadEvent) {
         guard let backend, let context else { return }
         backend.report(TelemetryRecordFactory.make(event: event, context: context))
+        backend.flush()
     }
 
     /// Without consent, nothing more is sent: not even what was queued.
@@ -282,6 +309,7 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
         crashCapture = nil
         if discarding { backend?.discard() } else { backend?.stop() }
         backend = nil
+        backendInstallationID = nil
         context = nil
     }
 }

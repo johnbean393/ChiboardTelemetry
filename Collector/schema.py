@@ -412,7 +412,9 @@ DIMENSION_FIELDS = (
     "chip_tier",
     "memory_gb",
 )
-MODEL_QUANTIZATIONS = {"0", "4", "5", "6", "8"}
+# Q3_K_M (3) was added after schema 3 shipped: deploy the collector before a
+# release that sends it, since one unknown value rejects the whole event.
+MODEL_QUANTIZATIONS = {"0", "3", "4", "5", "6", "8"}
 CONTRACTS = {"0", "3", "4", "5"}
 CHIP_TIERS = {"base", "pro", "max", "ultra", "unknown"}
 MEMORY_BUCKETS = {"0", "8", "16", "24", "32", "48", "64", "96", "128"}

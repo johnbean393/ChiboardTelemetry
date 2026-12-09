@@ -12,13 +12,17 @@ from typing import Any
 
 from aliyun.log import LogException
 
-from schema import ROLLUP_EVENTS, ValidationError, validate_signed_batch
+from schema import ROLLUP_EVENTS, ValidatedBatch, ValidationError, validate_signed_batch
 from sls_sink import SLSSink, TemporaryCredentials
 
 
 _sink: SLSSink | None = None
 _lock = threading.Lock()
+# Batches stored in the last day, and batches being stored now. A batch is
+# claimed before it is stored and released if storing fails, so the client's
+# retry of the same batch is stored rather than refused as a replay.
 _recent_batches: dict[str, float] = {}
+_pending_batches: set[str] = set()
 _key_requests: dict[str, deque[float]] = defaultdict(deque)
 RATE_WINDOW_SECONDS = 60
 RATE_LIMIT_BATCHES = 12
@@ -45,21 +49,32 @@ def _header(headers: dict[str, Any], name: str) -> str | None:
     return None
 
 
-def _allow(key_id: str, batch_id: str, now: float) -> bool:
+def _claim(key_id: str, batch_id: str, now: float) -> str:
+    """`stored` for a batch already stored, `limited` for one being stored now or over the key's rate, else
+    `claimed`: the caller stores it and then calls `_finish`."""
     with _lock:
         for key, seen_at in list(_recent_batches.items()):
             if now - seen_at > 24 * 60 * 60:
                 del _recent_batches[key]
         if batch_id in _recent_batches:
-            return False
+            return "stored"
+        if batch_id in _pending_batches:
+            return "limited"
         requests = _key_requests[key_id]
         while requests and now - requests[0] > RATE_WINDOW_SECONDS:
             requests.popleft()
         if len(requests) >= RATE_LIMIT_BATCHES:
-            return False
+            return "limited"
         requests.append(now)
-        _recent_batches[batch_id] = now
-        return True
+        _pending_batches.add(batch_id)
+        return "claimed"
+
+
+def _finish(batch_id: str, stored: bool, now: float) -> None:
+    with _lock:
+        _pending_batches.discard(batch_id)
+        if stored:
+            _recent_batches[batch_id] = now
 
 
 def _get_sink(context: Any) -> SLSSink:
@@ -115,37 +130,17 @@ def handler(event: bytes, context: Any) -> dict[str, Any]:
             raw_body,
             _header(request.get("headers", {}), "x-chiboard-signature"),
         )
-        if not _allow(batch.key_id, batch.batch_id, time.time()):
+        claim = _claim(batch.key_id, batch.batch_id, time.time())
+        if claim == "stored":
+            # A retry of a batch stored before, whose answer the client did not get: acknowledged, not stored again.
+            return _response(202, {"accepted": True, "batch_id": batch.batch_id})
+        if claim == "limited":
             return _response(429, {"accepted": False, "reason": "rate_or_replay"})
-
-        received_at = str(int(time.time()))
-        rows = []
-        rollups = []
-        for event_row in batch.events:
-            row = dict(event_row)
-            row.update(
-                {
-                    "batch_id": batch.batch_id,
-                    "installation_id": batch.installation_id,
-                    "key_id": batch.key_id,
-                    "sent_at": str(batch.sent_at),
-                    "received_at": received_at,
-                    # IP-derived geography is intentionally not collected.
-                    "region_group": "Unknown",
-                }
-            )
-            rows.append(row)
-            if event_row["event"] in ROLLUP_EVENTS:
-                rollups.append(_rollup(event_row, int(received_at)))
-        sink = _get_sink(context)
-        sink.put(rows)
-        # Stored after the records: a failure here loses only the long-lived
-        # copy, and the client is not asked to send the batch again.
         try:
-            sink.put_rollups(rollups)
-        except Exception:
-            pass
-        return _response(202, {"accepted": True, "batch_id": batch.batch_id})
+            return _store(batch, context)
+        except BaseException:
+            _finish(batch.batch_id, stored=False, now=time.time())
+            raise
     except ValidationError as exc:
         return _response(400, {"accepted": False, "reason": exc.reason})
     except RuntimeError as exc:
@@ -169,9 +164,43 @@ def handler(event: bytes, context: Any) -> dict[str, Any]:
         return _response(503, {"accepted": False, "reason": "temporarily_unavailable"})
 
 
+def _store(batch: ValidatedBatch, context: Any) -> dict[str, Any]:
+    """Stores a claimed batch's records, then its long-lived copies."""
+    received_at = str(int(time.time()))
+    rows = []
+    rollups = []
+    for event_row in batch.events:
+        row = dict(event_row)
+        row.update(
+            {
+                "batch_id": batch.batch_id,
+                "installation_id": batch.installation_id,
+                "key_id": batch.key_id,
+                "sent_at": str(batch.sent_at),
+                "received_at": received_at,
+                # IP-derived geography is intentionally not collected.
+                "region_group": "Unknown",
+            }
+        )
+        rows.append(row)
+        if event_row["event"] in ROLLUP_EVENTS:
+            rollups.append(_rollup(event_row, int(received_at)))
+    sink = _get_sink(context)
+    sink.put(rows)
+    # Stored after the records: a failure here loses only the long-lived
+    # copy, and the client is not asked to send the batch again.
+    try:
+        sink.put_rollups(rollups)
+    except Exception:
+        pass
+    _finish(batch.batch_id, stored=True, now=time.time())
+    return _response(202, {"accepted": True, "batch_id": batch.batch_id})
+
+
 def reset_test_state() -> None:
     global _sink
     with _lock:
         _sink = None
         _recent_batches.clear()
+        _pending_batches.clear()
         _key_requests.clear()

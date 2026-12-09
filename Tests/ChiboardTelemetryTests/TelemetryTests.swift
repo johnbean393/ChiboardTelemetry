@@ -191,6 +191,66 @@ final class TelemetryTests: XCTestCase {
         XCTAssertTrue(client.stop(timeout: 1))
     }
 
+    /// A short-lived process, such as Setup, sends a record when it is made,
+    /// not at the next regular flush half an hour later, which it may not
+    /// live to see.
+    func testDiscreteEventsAreSentAtOnce() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanUp() }
+        fixture.store.setState(.enabled)
+        let backend = RecordingTelemetryBackend()
+        let flushed = expectation(description: "flushed after the milestone")
+        flushed.assertForOverFulfill = false
+        let client = makeEnabledClient(store: fixture.store, backend: backend)
+        client.start(role: .setup)
+        client.record(.usage(.shortcutAttempts))
+        backend.onFlush = { flushed.fulfill() }
+        client.record(.setupMilestone(.modelReady, result: .success))
+        wait(for: [flushed], timeout: 1)
+        XCTAssertEqual(backend.calls, ["report", "flush"], "a counter waits for the summary; a milestone goes at once")
+        backend.onFlush = nil
+        XCTAssertTrue(client.stop(timeout: 1))
+    }
+
+    /// Shutdown sends what is left and gives the uploads under way until
+    /// just before its timeout to finish, then stops.
+    func testShutdownWaitsForUploadsWithinItsTimeout() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanUp() }
+        fixture.store.setState(.enabled)
+        let backend = RecordingTelemetryBackend()
+        let client = makeEnabledClient(store: fixture.store, backend: backend)
+        client.start(role: .setup)
+        client.record(.setupMilestone(.tutorialComplete, result: .success))
+        let latest = DispatchTime.now() + 2
+        XCTAssertTrue(client.stop(timeout: 2))
+        XCTAssertEqual(backend.calls, ["report", "flush", "flush", "wait", "stop"])
+        XCTAssertEqual(backend.uploadDeadlines.count, 1)
+        XCTAssertLessThan(backend.uploadDeadlines[0], latest)
+    }
+
+    /// Sharing turned off and on again before this process heard of it: the
+    /// backend made under the earlier identifier gives way to a new one.
+    func testANewIdentifierReplacesTheBackend() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanUp() }
+        fixture.store.setState(.enabled)
+        let first = try XCTUnwrap(fixture.installationID)
+        let started = expectation(description: "first backend started")
+        started.assertForOverFulfill = false
+        let backend = RecordingTelemetryBackend(onStart: { started.fulfill() })
+        let client = makeEnabledClient(store: fixture.store, backend: backend)
+        client.start(role: .inputMethod)
+        wait(for: [started], timeout: 1)
+        // Another process turned sharing off and on, which made a new identifier; this one has not heard yet.
+        let second = UUID()
+        fixture.defaults.set(second.uuidString.lowercased(), forKey: "telemetryInstallationID")
+        client.start(role: .inputMethod)
+        XCTAssertTrue(client.stop(timeout: 1))
+        XCTAssertEqual(backend.configurations.map(\.installationID), [first, second])
+        XCTAssertEqual(backend.discardCount, 1)
+    }
+
     func testSerializedEventSnapshots() throws {
         let context = TelemetryRecordContext(
             role: .inputMethod,
@@ -376,6 +436,12 @@ final class TelemetryTests: XCTestCase {
         XCTAssertEqual(dimensions.modelMinor, 99)
         XCTAssertEqual(dimensions.modelQuantization, 0)
         XCTAssertEqual(dimensions.contract, 0)
+        // Q3_K_M, the quantization for Macs with the least memory bandwidth, keeps its number.
+        for bits in [3, 4, 5, 6, 8] {
+            XCTAssertEqual(TelemetryEngineDimensions(
+                modelMajor: 1, modelMinor: 2, modelRevision: 0, modelQuantization: bits, contract: 5,
+                chipGeneration: 1, chipTier: .base, memoryGigabytes: 8).modelQuantization, bits)
+        }
         XCTAssertEqual(dimensions.memoryGigabytes, 16)
 
         let counts = TelemetryCounts<TelemetryTypingMetric>([.lines: -3, .keysTyped: Int64.max])
@@ -669,6 +735,10 @@ private final class RecordingTelemetryBackend: TelemetryBackend {
     private(set) var flushCount = 0
     private(set) var stopCount = 0
     private(set) var discardCount = 0
+    /// The backend calls in order: "report", "flush", "wait", "stop", "discard".
+    private(set) var calls: [String] = []
+    private(set) var uploadDeadlines: [DispatchTime] = []
+    var onFlush: (() -> Void)?
 
     init(
         stopDelay: TimeInterval = 0,
@@ -688,21 +758,31 @@ private final class RecordingTelemetryBackend: TelemetryBackend {
 
     func report(_ record: TelemetryRecord) {
         records.append(record)
+        calls.append("report")
     }
 
     func flush() {
         flushCount += 1
+        calls.append("flush")
+        onFlush?()
     }
 
     func stop() {
         if stopDelay > 0 { Thread.sleep(forTimeInterval: stopDelay) }
         stopCount += 1
+        calls.append("stop")
         onStop?()
     }
 
     func discard() {
         discardCount += 1
+        calls.append("discard")
         onStop?()
+    }
+
+    func waitForUploads(until deadline: DispatchTime) {
+        uploadDeadlines.append(deadline)
+        calls.append("wait")
     }
 
     func value(for key: TelemetryFieldKey) -> String? {

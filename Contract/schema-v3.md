@@ -25,7 +25,10 @@ The four engine events carry which model ran and on what class of Mac:
 - `model_major`, `model_minor` (0–99), `model_revision` (0–99,999,999): the
   numbers in the model's release name ("Chiboard 1.1 1031" is 1, 1, 1031);
   zeros for a model that is not a Chiboard release. `model_quant` is the
-  quantization's bit width: 0, 4, 5, 6, or 8.
+  quantization's bit width: 0 (unknown), 3, 4, 5, 6, or 8. Q3_K_M (3) was
+  added after this schema first shipped; earlier releases reported it as 0.
+  The collector rejects a whole event over a value it does not know, so a
+  collector that accepts 3 is deployed before a release that sends it.
 - `contract`: the contract the model was trained on: 0 (unknown), 3, 4, or
   5 (contract v4 with v5's lookups).
 - `chip_generation` (0–99) and `chip_tier` (`base`, `pro`, `max`, `ultra`,

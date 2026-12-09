@@ -56,6 +56,14 @@ public final class TelemetryConsentStore: @unchecked Sendable {
         }
     }
 
+    /// The identifier while sharing is on; never creates one.
+    public var currentInstallationID: UUID? {
+        lock.withLock {
+            guard storedStateLocked() == .enabled else { return nil }
+            return defaults.string(forKey: Key.installationID).flatMap(UUID.init(uuidString:))
+        }
+    }
+
     /// Whether sharing is on under a notice at least as new as `noticeVersion`.
     /// Someone who opted in under an earlier notice shares only what it
     /// described until they accept the current one.
