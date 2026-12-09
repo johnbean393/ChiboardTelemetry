@@ -6,10 +6,6 @@ public enum TelemetryPrivacyNoticeLanguage: String, CaseIterable, Sendable {
 }
 
 public enum TelemetryPrivacyNotice {
-    static var privacyManifestURL: URL? {
-        Bundle.module.url(forResource: "PrivacyInfo", withExtension: "xcprivacy")
-    }
-
     public static func text(language: TelemetryPrivacyNoticeLanguage) -> String {
         guard let url = Bundle.module.url(
             forResource: "PrivacyNotice",

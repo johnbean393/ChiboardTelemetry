@@ -98,16 +98,6 @@ struct TelemetryRecord: Equatable {
 
     let name: TelemetryRecordName
     let fields: [TelemetryField]
-
-    var canonicalJSON: String {
-        var object = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.value) })
-        object["event"] = name.rawValue
-        let data = try? JSONSerialization.data(
-            withJSONObject: object,
-            options: [.sortedKeys, .withoutEscapingSlashes]
-        )
-        return data.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-    }
 }
 
 struct TelemetryRecordContext: Equatable {

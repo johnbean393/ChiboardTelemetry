@@ -111,14 +111,6 @@ public struct TelemetryUsageSummary: Equatable, Sendable {
         self.shortcutSuccesses = max(0, shortcutSuccesses)
     }
 
-    /// Cancellations and stale responses are intentionally absent from the
-    /// denominator, matching the published metric definition.
-    public var conversionSuccessRate: Double? {
-        let completed = conversionsApplied + conversionsFailed + conversionsRejected
-        guard completed > 0 else { return nil }
-        return Double(conversionsApplied) / Double(completed)
-    }
-
     public var isEmpty: Bool {
         conversionsStarted == 0 && conversionsApplied == 0 &&
             conversionsFailed == 0 && conversionsRejected == 0 &&

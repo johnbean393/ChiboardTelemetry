@@ -10,7 +10,6 @@ public final class TelemetryConsentStore: @unchecked Sendable {
         static let consent = "telemetryConsentState"
         static let installationID = "telemetryInstallationID"
         static let noticeVersion = "telemetryPrivacyNoticeVersion"
-        static let declinedNoticeVersion = "telemetryPrivacyNoticeDeclinedVersion"
     }
 
     /// Version 2 describes schema 3's daily typing, performance, and
@@ -41,16 +40,6 @@ public final class TelemetryConsentStore: @unchecked Sendable {
         }
     }
 
-    public var installationID: UUID? {
-        lock.withLock {
-            guard storedStateLocked() == .enabled,
-                  let value = defaults.string(forKey: Key.installationID) else {
-                return nil
-            }
-            return UUID(uuidString: value)
-        }
-    }
-
     /// Repairs a missing identifier only when collection is already enabled.
     /// Merely reading consent while it is unset or disabled never creates one.
     public func installationIDCreatingIfNeeded() -> UUID? {
@@ -64,13 +53,6 @@ public final class TelemetryConsentStore: @unchecked Sendable {
             defaults.set(identifier.uuidString.lowercased(), forKey: Key.installationID)
             defaults.synchronize()
             return identifier
-        }
-    }
-
-    public var privacyNoticeVersion: Int? {
-        lock.withLock {
-            guard defaults.object(forKey: Key.noticeVersion) != nil else { return nil }
-            return defaults.integer(forKey: Key.noticeVersion)
         }
     }
 
@@ -92,30 +74,12 @@ public final class TelemetryConsentStore: @unchecked Sendable {
         state == .enabled && !permits(noticeVersion: Self.currentNoticeVersion)
     }
 
-    /// Whether to ask the user, unprompted, to read the current notice: they
-    /// share under an earlier one and have not said to leave it so. Settings
-    /// offers the notice either way.
-    public var shouldPromptForNoticeReview: Bool {
-        guard needsNoticeReview else { return false }
-        return lock.withLock { defaults.integer(forKey: Key.declinedNoticeVersion) < Self.currentNoticeVersion }
-    }
-
-    /// The user chose to keep sharing only what the earlier notice
-    /// described: they are not asked again for this notice.
-    public func declineCurrentNotice() {
-        lock.withLock {
-            defaults.set(Self.currentNoticeVersion, forKey: Key.declinedNoticeVersion)
-            defaults.synchronize()
-        }
-    }
-
     /// The user read the current notice and agreed to share what it
     /// describes. The identifier stays; nothing changes when sharing is off.
     public func acceptCurrentNotice() {
         let changed = lock.withLock { () -> Bool in
             guard storedStateLocked() == .enabled else { return false }
             defaults.set(Self.currentNoticeVersion, forKey: Key.noticeVersion)
-            defaults.removeObject(forKey: Key.declinedNoticeVersion)
             defaults.synchronize()
             return true
         }
@@ -133,14 +97,12 @@ public final class TelemetryConsentStore: @unchecked Sendable {
                 defaults.removeObject(forKey: Key.consent)
                 defaults.removeObject(forKey: Key.installationID)
                 defaults.removeObject(forKey: Key.noticeVersion)
-                defaults.removeObject(forKey: Key.declinedNoticeVersion)
                 defaults.synchronize()
                 return nil
             case .disabled:
                 defaults.set(newState.rawValue, forKey: Key.consent)
                 defaults.removeObject(forKey: Key.installationID)
                 defaults.set(Self.currentNoticeVersion, forKey: Key.noticeVersion)
-                defaults.removeObject(forKey: Key.declinedNoticeVersion)
                 defaults.synchronize()
                 return nil
             case .enabled:
@@ -149,17 +111,12 @@ public final class TelemetryConsentStore: @unchecked Sendable {
                 defaults.set(newState.rawValue, forKey: Key.consent)
                 defaults.set(identifier.uuidString.lowercased(), forKey: Key.installationID)
                 defaults.set(Self.currentNoticeVersion, forKey: Key.noticeVersion)
-                defaults.removeObject(forKey: Key.declinedNoticeVersion)
                 defaults.synchronize()
                 return identifier
             }
         }
         broadcastChange()
         return identifier
-    }
-
-    public func disableAndResetIdentifier() {
-        setState(.disabled)
     }
 
     public func cacheURL(for role: TelemetryProcessRole) -> URL {

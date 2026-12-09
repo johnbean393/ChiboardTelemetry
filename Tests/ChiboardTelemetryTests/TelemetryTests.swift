@@ -23,8 +23,8 @@ final class TelemetryTests: XCTestCase {
 
         XCTAssertEqual(fixture.store.state, .unset)
         XCTAssertFalse(fixture.store.state.permitsCollection)
-        XCTAssertNil(fixture.store.installationID)
         XCTAssertNil(fixture.store.installationIDCreatingIfNeeded())
+        XCTAssertNil(fixture.installationID)
         client.start(role: .inputMethod)
         client.record(.usage(.conversionsStarted))
         XCTAssertTrue(client.stop(timeout: 1))
@@ -38,18 +38,18 @@ final class TelemetryTests: XCTestCase {
 
         let first = try XCTUnwrap(fixture.store.setState(.enabled))
         XCTAssertEqual(fixture.store.state, .enabled)
-        XCTAssertEqual(fixture.store.installationID, first)
-        XCTAssertEqual(fixture.store.privacyNoticeVersion, 2)
+        XCTAssertEqual(fixture.installationID, first)
+        XCTAssertEqual(fixture.privacyNoticeVersion, 2)
 
         let reloaded = TelemetryConsentStore(
             defaults: fixture.defaults,
             cacheRootURL: fixture.cacheRoot
         )
-        XCTAssertEqual(reloaded.installationID, first)
+        XCTAssertEqual(reloaded.installationIDCreatingIfNeeded(), first)
 
         reloaded.setState(.disabled)
         XCTAssertEqual(fixture.store.state, .disabled)
-        XCTAssertNil(fixture.store.installationID)
+        XCTAssertNil(fixture.installationID)
 
         let second = try XCTUnwrap(reloaded.setState(.enabled))
         XCTAssertNotEqual(first, second)
@@ -98,7 +98,7 @@ final class TelemetryTests: XCTestCase {
         XCTAssertEqual(firstBackend.discardCount, 1)
         XCTAssertEqual(secondBackend.discardCount, 1)
         XCTAssertEqual(firstBackend.stopCount + secondBackend.stopCount, 0)
-        XCTAssertNil(fixture.store.installationID)
+        XCTAssertNil(fixture.installationID)
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.cacheRoot.path))
     }
 
@@ -172,7 +172,7 @@ final class TelemetryTests: XCTestCase {
         XCTAssertEqual(backend.flushCount, 0)
         XCTAssertTrue(backend.records.isEmpty)
         XCTAssertEqual(fixture.store.state, .disabled)
-        XCTAssertNil(fixture.store.installationID)
+        XCTAssertNil(fixture.installationID)
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.cacheRoot.path))
     }
 
@@ -189,18 +189,6 @@ final class TelemetryTests: XCTestCase {
         XCTAssertFalse(client.stop(timeout: 0.01))
         XCTAssertLessThan(Date().timeIntervalSince(started), 0.1)
         XCTAssertTrue(client.stop(timeout: 1))
-    }
-
-    func testConversionSuccessRateExcludesStaleAndCancellations() {
-        let summary = TelemetryUsageSummary(
-            conversionsStarted: 20,
-            conversionsApplied: 7,
-            conversionsFailed: 2,
-            conversionsRejected: 1,
-            conversionsStale: 10
-        )
-        XCTAssertEqual(summary.conversionSuccessRate ?? -1, 0.7, accuracy: 0.000_001)
-        XCTAssertNil(TelemetryUsageSummary(conversionsStale: 4).conversionSuccessRate)
     }
 
     func testSerializedEventSnapshots() throws {
@@ -444,19 +432,11 @@ final class TelemetryTests: XCTestCase {
         XCTAssertTrue(client.stop(timeout: 1))
         XCTAssertEqual(earlier.records.map(\.name), [.termSummary, .setupMilestone])
 
-        // Declining the prompt keeps the earlier scope, and stops the prompt; Settings still offers the notice.
-        XCTAssertTrue(fixture.store.shouldPromptForNoticeReview)
-        fixture.store.declineCurrentNotice()
-        XCTAssertFalse(fixture.store.shouldPromptForNoticeReview)
-        XCTAssertTrue(fixture.store.needsNoticeReview)
-        XCTAssertFalse(fixture.store.permits(noticeVersion: 2))
-
-        let identifier = fixture.store.installationID
+        let identifier = fixture.installationID
         fixture.store.acceptCurrentNotice()
-        XCTAssertFalse(fixture.store.shouldPromptForNoticeReview)
         XCTAssertFalse(fixture.store.needsNoticeReview)
-        XCTAssertEqual(fixture.store.privacyNoticeVersion, TelemetryConsentStore.currentNoticeVersion)
-        XCTAssertEqual(fixture.store.installationID, identifier, "accepting the notice keeps the identifier")
+        XCTAssertEqual(fixture.privacyNoticeVersion, TelemetryConsentStore.currentNoticeVersion)
+        XCTAssertEqual(fixture.installationID, identifier, "accepting the notice keeps the identifier")
 
         let current = RecordingTelemetryBackend()
         let accepted = makeEnabledClient(store: fixture.store, backend: current)
@@ -474,13 +454,13 @@ final class TelemetryTests: XCTestCase {
         defer { fixture.cleanUp() }
         fixture.store.acceptCurrentNotice()
         XCTAssertEqual(fixture.store.state, .unset)
-        XCTAssertNil(fixture.store.privacyNoticeVersion)
+        XCTAssertNil(fixture.privacyNoticeVersion)
         XCTAssertFalse(fixture.store.needsNoticeReview)
         XCTAssertFalse(fixture.store.permits(noticeVersion: 1))
         fixture.store.setState(.disabled)
         fixture.store.acceptCurrentNotice()
         XCTAssertEqual(fixture.store.state, .disabled)
-        XCTAssertNil(fixture.store.installationID)
+        XCTAssertNil(fixture.installationID)
     }
 
     func testTermSummaryIsNumericOnlyWithAnExactFieldSet() throws {
@@ -593,7 +573,7 @@ final class TelemetryTests: XCTestCase {
         XCTAssertTrue(chinese.contains("阿里云"))
         XCTAssertTrue(chinese.contains("输入内容"))
         XCTAssertTrue(chinese.contains("johnbean393@gmail.com"))
-        XCTAssertNotNil(TelemetryPrivacyNotice.privacyManifestURL)
+        XCTAssertNotNil(Bundle.module.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"))
     }
 
     private func fixtureURL(named name: String) -> URL {
@@ -664,6 +644,16 @@ private struct TelemetryFixture {
     let cacheRoot: URL
     let store: TelemetryConsentStore
 
+    /// The pseudonymous identifier, as the store keeps it.
+    var installationID: UUID? {
+        defaults.string(forKey: "telemetryInstallationID").flatMap(UUID.init(uuidString:))
+    }
+
+    /// The privacy notice the user agreed to, as the store keeps it.
+    var privacyNoticeVersion: Int? {
+        defaults.object(forKey: "telemetryPrivacyNoticeVersion") as? Int
+    }
+
     func cleanUp() {
         defaults.removePersistentDomain(forName: suiteName)
         try? FileManager.default.removeItem(at: cacheRoot)
@@ -717,5 +707,19 @@ private final class RecordingTelemetryBackend: TelemetryBackend {
 
     func value(for key: TelemetryFieldKey) -> String? {
         records.last?.fields.first(where: { $0.key == key })?.value
+    }
+}
+
+extension TelemetryRecord {
+    /// The record as the contract fixtures spell it: its fields and its
+    /// event name, with sorted keys.
+    var canonicalJSON: String {
+        var object = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.value) })
+        object["event"] = name.rawValue
+        let data = try? JSONSerialization.data(
+            withJSONObject: object,
+            options: [.sortedKeys, .withoutEscapingSlashes]
+        )
+        return data.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
 }

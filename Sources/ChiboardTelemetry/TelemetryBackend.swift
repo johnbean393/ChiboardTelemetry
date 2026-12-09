@@ -21,14 +21,6 @@ protocol TelemetryBackend: AnyObject {
     func discard()
 }
 
-final class NoOpTelemetryBackend: TelemetryBackend {
-    func start(configuration: TelemetryBackendConfiguration) -> Bool { false }
-    func report(_ record: TelemetryRecord) {}
-    func flush() {}
-    func stop() {}
-    func discard() {}
-}
-
 enum TelemetrySigningKeyStore {
     private static let service = "com.chiboard.inputmethod.telemetry"
     private static let account = "installation-signing-key-v1"
