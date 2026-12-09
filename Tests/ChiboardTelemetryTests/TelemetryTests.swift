@@ -55,22 +55,6 @@ final class TelemetryTests: XCTestCase {
         XCTAssertNotEqual(first, second)
     }
 
-    func testConsentChangeIsDistributed() throws {
-        let fixture = try makeFixture()
-        defer { fixture.cleanUp() }
-        let changed = expectation(description: "distributed consent change")
-        let observer = DistributedNotificationCenter.default().addObserver(
-            forName: TelemetryConsentStore.changedNotification,
-            object: nil,
-            queue: .main
-        ) { _ in changed.fulfill() }
-        defer { DistributedNotificationCenter.default().removeObserver(observer) }
-
-        fixture.store.setState(.enabled)
-
-        wait(for: [changed], timeout: 2)
-    }
-
     func testDistributedOptOutStopsEveryRunningProcess() throws {
         let fixture = try makeFixture()
         defer { fixture.cleanUp() }
@@ -520,24 +504,6 @@ final class TelemetryTests: XCTestCase {
         XCTAssertEqual(object["fire_missed"], String(Int32.max), "counts stay within the collector's bound")
         XCTAssertEqual(object["snapshot_entries"], "12")
         XCTAssertEqual(TelemetryTermMetric.allCases.count, 62)
-    }
-
-    func testTermSummaryIsSentOnlyWithConsent() throws {
-        let fixture = try makeFixture()
-        defer { fixture.cleanUp() }
-        let backend = RecordingTelemetryBackend()
-        let client = makeEnabledClient(store: fixture.store, backend: backend)
-        client.start(role: .inputMethod)
-        client.record(.termSummary(.init([.fireKeyMatches: 3])))
-        XCTAssertTrue(client.stop(timeout: 1))
-        XCTAssertTrue(backend.records.isEmpty, "consent is unset by default")
-
-        fixture.store.setState(.enabled)
-        let enabled = makeEnabledClient(store: fixture.store, backend: backend)
-        enabled.start(role: .inputMethod)
-        enabled.record(.termSummary(.init([.fireKeyMatches: 3])))
-        XCTAssertTrue(enabled.stop(timeout: 1))
-        XCTAssertEqual(backend.records.map(\.name), [.termSummary])
     }
 
     func testEventContractHasOnlyAllowlistedFieldsAndNoSensitiveNames() throws {

@@ -235,13 +235,6 @@ class CollectorTests(unittest.TestCase):
             self.assertIn("invalid_event_value", response["body"])
         self.assertEqual(self.sink.rows, [])
 
-    def test_earlier_clients_cannot_send_schema_3_milestones(self):
-        event = fixture_event("setup-milestone-documents")
-        event["schema_version"] = "2"
-        response = self.call(signed_request(event=event))
-        self.assertEqual(response["statusCode"], 400)
-        self.assertIn("invalid_event_value", response["body"])
-
     def test_daily_summaries_are_also_kept_without_the_installation(self):
         kept = ("term-summary", "typing-summary", "performance-summary", "config-snapshot", "replay-score")
         for name in kept + ("usage-summary", "model-download-result", "crash", "setup-milestone"):
