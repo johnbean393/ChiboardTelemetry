@@ -9,7 +9,7 @@ public enum TelemetryConsentState: String, Codable, CaseIterable, Sendable {
 }
 
 public enum TelemetryProcessRole: String, Codable, CaseIterable, Sendable {
-    case inputMethod = "input_method"
+    case engine = "engine"
     case setup
     case shortcuts
 }
@@ -112,11 +112,8 @@ public struct TelemetryUsageSummary: Equatable, Sendable {
     }
 
     public var isEmpty: Bool {
-        conversionsStarted == 0 && conversionsApplied == 0 &&
-            conversionsFailed == 0 && conversionsRejected == 0 &&
-            conversionsStale == 0 && candidateRequests == 0 &&
-            candidateApplies == 0 && shortcutAttempts == 0 &&
-            shortcutSuccesses == 0
+        conversionsStarted == 0 && conversionsApplied == 0 && conversionsFailed == 0 && conversionsRejected == 0 && conversionsStale == 0
+            && candidateRequests == 0 && candidateApplies == 0 && shortcutAttempts == 0 && shortcutSuccesses == 0
     }
 
     mutating func increment(_ counter: TelemetryUsageCounter, by count: Int64) {
@@ -265,7 +262,7 @@ public enum TelemetryEvent: Equatable, Sendable {
     }
 }
 
-public protocol TelemetryReporting: AnyObject {
+public protocol TelemetryReporting: AnyObject, Sendable {
     func start(role: TelemetryProcessRole)
     func record(_ event: TelemetryEvent)
     func flush()

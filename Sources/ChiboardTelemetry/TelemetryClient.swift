@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 struct TelemetryRuntimeConfiguration: Equatable {
     static let enabledInfoKey = "ChiboardTelemetryEnabled"
@@ -28,16 +29,18 @@ struct TelemetryRuntimeConfiguration: Equatable {
         }
         guard enabled else { return nil }
 
-        let value = testOverride
+        let value =
+            testOverride
             ? processEnvironment["CHIBOARD_TELEMETRY_COLLECTOR_URL"]
             : bundle.object(forInfoDictionaryKey: collectorURLInfoKey) as? String
         guard let normalized = normalizedPublicConfiguration(value),
-              let collectorURL = URL(string: normalized),
-              collectorURL.scheme?.lowercased() == "https",
-              collectorURL.host != nil,
-              collectorURL.user == nil,
-              collectorURL.password == nil,
-              collectorURL.fragment == nil else {
+            let collectorURL = URL(string: normalized),
+            collectorURL.scheme?.lowercased() == "https",
+            collectorURL.host != nil,
+            collectorURL.user == nil,
+            collectorURL.password == nil,
+            collectorURL.fragment == nil
+        else {
             return nil
         }
         return .init(
@@ -50,13 +53,14 @@ struct TelemetryRuntimeConfiguration: Equatable {
         guard let value else { return nil }
         let normalized = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty,
-              !normalized.contains("$("),
-              normalized.count <= 1_024 else { return nil }
+            !normalized.contains("$("),
+            normalized.count <= 1_024
+        else { return nil }
         return normalized
     }
 }
 
-public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
+public final class TelemetryClient: TelemetryReporting, Sendable {
     public static let shared = TelemetryClient()
     public static let aggregationInterval: TimeInterval = 30 * 60
 
@@ -64,18 +68,22 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
     private let consentStore: TelemetryConsentStore
     private let bundle: Bundle
     private let processEnvironment: [String: String]
-    private let now: () -> Date
-    private let backendFactory: () -> TelemetryBackend
+    private let now: @Sendable () -> Date
+    private let backendFactory: @Sendable () -> TelemetryBackend
+    /// Only blocks on `queue` read or change it, so its lock has no contention.
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
 
-    private var role: TelemetryProcessRole?
-    private var backend: TelemetryBackend?
-    private var backendInstallationID: UUID?
-    private var context: TelemetryRecordContext?
-    private var counters = TelemetryUsageSummary()
-    private var windowStartedAt: Date?
-    private var timer: DispatchSourceTimer?
-    private var consentObserver: NSObjectProtocol?
-    private var crashCapture: TelemetryCrashCapture?
+    private struct State {
+        var role: TelemetryProcessRole?
+        var backend: TelemetryBackend?
+        var backendInstallationID: UUID?
+        var context: TelemetryRecordContext?
+        var counters = TelemetryUsageSummary()
+        var windowStartedAt: Date?
+        var timer: DispatchSourceTimer?
+        var consentObserver: NSObjectProtocol?
+        var crashCapture: TelemetryCrashCapture?
+    }
 
     public convenience init(consentStore: TelemetryConsentStore = TelemetryConsentStore()) {
         self.init(
@@ -91,8 +99,8 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
         consentStore: TelemetryConsentStore,
         bundle: Bundle,
         processEnvironment: [String: String],
-        now: @escaping () -> Date,
-        backendFactory: @escaping () -> TelemetryBackend
+        now: @escaping @Sendable () -> Date,
+        backendFactory: @escaping @Sendable () -> TelemetryBackend
     ) {
         self.consentStore = consentStore
         self.bundle = bundle
@@ -103,44 +111,56 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
             label: "com.chiboard.telemetry",
             qos: .utility
         )
-        consentObserver = DistributedNotificationCenter.default().addObserver(
+        let observer = DistributedNotificationCenter.default().addObserver(
             forName: TelemetryConsentStore.changedNotification,
             object: nil,
             queue: nil
         ) { [weak self] _ in
-            self?.queue.async { self?.reconcileConsentLocked() }
+            guard let self else { return }
+            queue.async { [weak self] in self?.withState { self?.reconcileConsent(&$0) } }
         }
+        state.withLockUnchecked { $0.consentObserver = observer }
     }
 
     deinit {
-        if let consentObserver {
-            DistributedNotificationCenter.default().removeObserver(consentObserver)
+        state.withLockUnchecked { state in
+            if let consentObserver = state.consentObserver {
+                DistributedNotificationCenter.default().removeObserver(consentObserver)
+            }
+            state.timer?.cancel()
         }
-        timer?.cancel()
+    }
+
+    /// Call only from a block on `queue`.
+    private func withState(_ body: (inout State) -> Void) {
+        state.withLockUnchecked { body(&$0) }
     }
 
     /// Returns immediately. All backend, disk and network work runs on the utility queue,
     /// never on an input or UI event path.
     public func start(role: TelemetryProcessRole) {
         queue.async { [weak self] in
-            guard let self else { return }
-            self.role = role
-            self.reconcileConsentLocked()
+            self?.withState { state in
+                state.role = role
+                self?.reconcileConsent(&state)
+            }
         }
     }
 
     public func setConsent(_ state: TelemetryConsentState) {
         queue.async { [weak self] in
             guard let self else { return }
-            if state != .enabled { self.stopBackendLocked(discarding: true) }
-            self.consentStore.setState(state)
-            if state == .enabled {
-                self.reconcileConsentLocked()
-            } else {
-                self.counters = TelemetryUsageSummary()
-                self.windowStartedAt = nil
-                self.consentStore.purgeAllCaches()
-                TelemetrySigningKeyStore.delete()
+            self.withState { current in
+                if state != .enabled { self.stopBackend(&current, discarding: true) }
+                self.consentStore.setState(state)
+                if state == .enabled {
+                    self.reconcileConsent(&current)
+                } else {
+                    current.counters = TelemetryUsageSummary()
+                    current.windowStartedAt = nil
+                    self.consentStore.purgeAllCaches()
+                    TelemetrySigningKeyStore.delete()
+                }
             }
         }
     }
@@ -148,44 +168,53 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
     public func record(_ event: TelemetryEvent) {
         queue.async { [weak self] in
             guard let self,
-                  self.consentStore.state.permitsCollection,
-                  self.consentStore.permits(noticeVersion: event.noticeVersion) else { return }
-            switch event {
-            case let .usage(counter, count):
-                self.counters.increment(counter, by: count)
-            case let .modelLoadResult(success, backend, milliseconds, errorCode):
-                self.reportLocked(.modelLoadResult(
+                self.consentStore.state.permitsCollection,
+                self.consentStore.permits(noticeVersion: event.noticeVersion)
+            else { return }
+            self.withState { self.record(event, &$0) }
+        }
+    }
+
+    private func record(_ event: TelemetryEvent, _ state: inout State) {
+        switch event {
+        case let .usage(counter, count):
+            state.counters.increment(counter, by: count)
+        case let .modelLoadResult(success, backend, milliseconds, errorCode):
+            report(
+                &state,
+                .modelLoadResult(
                     success: success,
                     backend: backend,
                     loadMilliseconds: milliseconds,
                     errorCode: errorCode
                 ))
-            case let .setupMilestone(milestone, result):
-                self.reportLocked(.setupMilestone(milestone, result: result))
-            case let .termSummary(summary):
-                self.reportLocked(.termSummary(summary))
-            case let .typingSummary(dimensions, summary):
-                self.reportLocked(.typingSummary(dimensions, summary))
-            case let .performanceSummary(dimensions, counts):
-                self.reportLocked(.performanceSummary(dimensions, counts))
-            case let .configSnapshot(dimensions, snapshot):
-                self.reportLocked(.configSnapshot(dimensions, snapshot))
-            case let .replayScore(dimensions, counts):
-                self.reportLocked(.replayScore(dimensions, counts))
-            case let .modelDownloadResult(source, result, seconds, error, background):
-                self.reportLocked(.modelDownloadResult(
+        case let .setupMilestone(milestone, result):
+            report(&state, .setupMilestone(milestone, result: result))
+        case let .termSummary(summary):
+            report(&state, .termSummary(summary))
+        case let .typingSummary(dimensions, summary):
+            report(&state, .typingSummary(dimensions, summary))
+        case let .performanceSummary(dimensions, counts):
+            report(&state, .performanceSummary(dimensions, counts))
+        case let .configSnapshot(dimensions, snapshot):
+            report(&state, .configSnapshot(dimensions, snapshot))
+        case let .replayScore(dimensions, counts):
+            report(&state, .replayScore(dimensions, counts))
+        case let .modelDownloadResult(source, result, seconds, error, background):
+            report(
+                &state,
+                .modelDownloadResult(
                     source: source,
                     result: result,
                     seconds: seconds,
                     error: error,
                     background: background
                 ))
-            }
         }
     }
 
     public func flush() {
-        queue.async { [weak self] in self?.flushLocked() }
+        queue.async { [weak self] in self?.withState { self?.flush(&$0) } }
     }
 
     /// Uploads that started, and the last uploads, have until shortly before `timeout` to finish.
@@ -196,35 +225,38 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
         // The stop takes a short time after the wait, and it must also finish in the timeout.
         let uploadDeadline = DispatchTime.now() + max(0, timeout - 0.05)
         queue.async { [weak self] in
-            self?.flushLocked()
-            self?.backend?.waitForUploads(until: uploadDeadline)
-            self?.stopBackendLocked()
+            self?.withState { state in
+                self?.flush(&state)
+                state.backend?.waitForUploads(until: uploadDeadline)
+                self?.stopBackend(&state)
+            }
             semaphore.signal()
         }
         return semaphore.wait(timeout: deadline) == .success
     }
 
-    private func reconcileConsentLocked() {
+    private func reconcileConsent(_ state: inout State) {
         guard consentStore.state == .enabled else {
-            stopBackendLocked(discarding: true)
-            counters = TelemetryUsageSummary()
-            windowStartedAt = nil
+            stopBackend(&state, discarding: true)
+            state.counters = TelemetryUsageSummary()
+            state.windowStartedAt = nil
             consentStore.purgeAllCaches()
             TelemetrySigningKeyStore.delete()
             return
         }
         // Sharing went off and on again before this process got the notification.
         // The backend has the earlier identifier, and nothing can go with it, so a new backend replaces it.
-        if backend != nil, backendInstallationID != consentStore.currentInstallationID {
-            stopBackendLocked(discarding: true)
+        if state.backend != nil, state.backendInstallationID != consentStore.currentInstallationID {
+            stopBackend(&state, discarding: true)
         }
-        guard backend == nil,
-              let role,
-              let identifier = consentStore.installationIDCreatingIfNeeded(),
-              let runtime = TelemetryRuntimeConfiguration.load(
-                  bundle: bundle,
-                  processEnvironment: processEnvironment
-              ) else { return }
+        guard state.backend == nil,
+            let role = state.role,
+            let identifier = consentStore.installationIDCreatingIfNeeded(),
+            let runtime = TelemetryRuntimeConfiguration.load(
+                bundle: bundle,
+                processEnvironment: processEnvironment
+            )
+        else { return }
 
         let context = TelemetryRecordContext(
             role: role,
@@ -233,23 +265,25 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
         )
         let candidate = backendFactory()
         let consentStore = consentStore
-        let siblings = role == .inputMethod
+        let siblings =
+            role == .engine
             ? TelemetryProcessRole.allCases.filter { $0 != role }.map(consentStore.cacheURL(for:))
             : []
-        let started = candidate.start(configuration: .init(
-            collectorURL: runtime.collectorURL,
-            installationID: identifier,
-            role: role,
-            release: context.release,
-            environment: runtime.environment,
-            cacheURL: consentStore.cacheURL(for: role),
-            siblingCacheURLs: siblings,
-            currentInstallationID: { consentStore.currentInstallationID }
-        ))
+        let started = candidate.start(
+            configuration: .init(
+                collectorURL: runtime.collectorURL,
+                installationID: identifier,
+                role: role,
+                release: context.release,
+                environment: runtime.environment,
+                cacheURL: consentStore.cacheURL(for: role),
+                siblingCacheURLs: siblings,
+                currentInstallationID: { consentStore.currentInstallationID }
+            ))
         guard started else { return }
-        self.context = context
-        backend = candidate
-        backendInstallationID = identifier
+        state.context = context
+        state.backend = candidate
+        state.backendInstallationID = identifier
         let crashCapture = TelemetryCrashCapture()
         if let crash = crashCapture.start(
             cacheURL: consentStore.cacheURL(for: role),
@@ -258,53 +292,53 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
             candidate.report(crash)
             candidate.flush()
         }
-        self.crashCapture = crashCapture
-        counters = TelemetryUsageSummary()
-        windowStartedAt = now()
-        startTimerLocked()
+        state.crashCapture = crashCapture
+        state.counters = TelemetryUsageSummary()
+        state.windowStartedAt = now()
+        startTimer(&state)
     }
 
-    private func startTimerLocked() {
-        timer?.cancel()
+    private func startTimer(_ state: inout State) {
+        state.timer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(
             deadline: .now() + Self.aggregationInterval,
             repeating: Self.aggregationInterval,
             leeway: .seconds(15)
         )
-        timer.setEventHandler { [weak self] in self?.flushLocked() }
-        self.timer = timer
+        timer.setEventHandler { [weak self] in self?.withState { self?.flush(&$0) } }
+        state.timer = timer
         timer.resume()
     }
 
-    private func flushLocked() {
-        guard backend != nil, let startedAt = windowStartedAt else { return }
+    private func flush(_ state: inout State) {
+        guard state.backend != nil, let startedAt = state.windowStartedAt else { return }
         let endedAt = now()
-        counters.windowSeconds = max(1, Int(endedAt.timeIntervalSince(startedAt)))
-        if !counters.isEmpty { reportLocked(.usageSummary(counters)) }
-        backend?.flush()
-        counters = TelemetryUsageSummary()
-        windowStartedAt = endedAt
+        state.counters.windowSeconds = max(1, Int(endedAt.timeIntervalSince(startedAt)))
+        if !state.counters.isEmpty { report(&state, .usageSummary(state.counters)) }
+        state.backend?.flush()
+        state.counters = TelemetryUsageSummary()
+        state.windowStartedAt = endedAt
     }
 
     /// Queues the record and starts to send it immediately, because a process can end before the next regular flush.
     /// Setup is open for minutes and ends with a logout or a quit.
     /// Its milestones would wait in its queue until the next time it opens, and expire there.
-    private func reportLocked(_ event: TelemetryUploadEvent) {
-        guard let backend, let context else { return }
+    private func report(_ state: inout State, _ event: TelemetryUploadEvent) {
+        guard let backend = state.backend, let context = state.context else { return }
         backend.report(TelemetryRecordFactory.make(event: event, context: context))
         backend.flush()
     }
 
     /// With `discarding`, the queued records also do not go.
-    private func stopBackendLocked(discarding: Bool = false) {
-        timer?.cancel()
-        timer = nil
-        crashCapture?.purge()
-        crashCapture = nil
-        if discarding { backend?.discard() } else { backend?.stop() }
-        backend = nil
-        backendInstallationID = nil
-        context = nil
+    private func stopBackend(_ state: inout State, discarding: Bool = false) {
+        state.timer?.cancel()
+        state.timer = nil
+        state.crashCapture?.purge()
+        state.crashCapture = nil
+        if discarding { state.backend?.discard() } else { state.backend?.stop() }
+        state.backend = nil
+        state.backendInstallationID = nil
+        state.context = nil
     }
 }

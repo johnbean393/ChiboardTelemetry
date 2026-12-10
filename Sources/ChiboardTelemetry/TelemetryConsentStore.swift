@@ -1,6 +1,7 @@
 import Foundation
+import os
 
-public final class TelemetryConsentStore: @unchecked Sendable {
+public final class TelemetryConsentStore: Sendable {
     public static let preferencesDomain = "com.chiboard.inputmethod.settings"
     public static let changedNotification = Notification.Name(
         "com.chiboard.inputmethod.telemetry-consent.changed"
@@ -16,37 +17,33 @@ public final class TelemetryConsentStore: @unchecked Sendable {
     /// the replay score, and the model download results.
     public static let currentNoticeVersion = 2
 
-    private let defaults: UserDefaults
-    private let fileManager: FileManager
+    /// The lock makes each read and write of the consent keys one step.
+    private let defaults: OSAllocatedUnfairLock<UserDefaults>
     private let cacheRootOverride: URL?
-    private let lock = NSLock()
 
     public init(
         defaults: UserDefaults? = nil,
-        fileManager: FileManager = .default,
         cacheRootURL: URL? = nil
     ) {
-        self.defaults = defaults
-            ?? UserDefaults(suiteName: Self.preferencesDomain)
-            ?? .standard
-        self.fileManager = fileManager
+        self.defaults = OSAllocatedUnfairLock(
+            uncheckedState: defaults
+                ?? UserDefaults(suiteName: Self.preferencesDomain)
+                ?? .standard)
         self.cacheRootOverride = cacheRootURL
     }
 
     public var state: TelemetryConsentState {
-        lock.withLock {
-            defaults.string(forKey: Key.consent)
-                .flatMap(TelemetryConsentState.init(rawValue:)) ?? .unset
-        }
+        defaults.withLock { Self.storedState(in: $0) }
     }
 
     /// Creates a missing identifier only when collection is enabled.
     /// A read of consent while it is unset or disabled never creates one.
     public func installationIDCreatingIfNeeded() -> UUID? {
-        lock.withLock {
-            guard storedStateLocked() == .enabled else { return nil }
+        defaults.withLock { defaults in
+            guard Self.storedState(in: defaults) == .enabled else { return nil }
             if let value = defaults.string(forKey: Key.installationID),
-               let identifier = UUID(uuidString: value) {
+                let identifier = UUID(uuidString: value)
+            {
                 return identifier
             }
             let identifier = UUID()
@@ -58,8 +55,8 @@ public final class TelemetryConsentStore: @unchecked Sendable {
 
     /// The identifier while sharing is on. Never creates one.
     public var currentInstallationID: UUID? {
-        lock.withLock {
-            guard storedStateLocked() == .enabled else { return nil }
+        defaults.withLock { defaults in
+            guard Self.storedState(in: defaults) == .enabled else { return nil }
             return defaults.string(forKey: Key.installationID).flatMap(UUID.init(uuidString:))
         }
     }
@@ -67,8 +64,8 @@ public final class TelemetryConsentStore: @unchecked Sendable {
     /// Whether sharing is on under a notice at least as new as `noticeVersion`.
     /// A user who opted in under an earlier notice shares only what it described, until they accept the current notice.
     public func permits(noticeVersion: Int) -> Bool {
-        lock.withLock {
-            guard storedStateLocked() == .enabled else { return false }
+        defaults.withLock { defaults in
+            guard Self.storedState(in: defaults) == .enabled else { return false }
             let accepted = defaults.object(forKey: Key.noticeVersion) != nil ? defaults.integer(forKey: Key.noticeVersion) : 1
             return accepted >= noticeVersion
         }
@@ -82,8 +79,8 @@ public final class TelemetryConsentStore: @unchecked Sendable {
 
     /// The identifier stays. When sharing is off, this has no effect.
     public func acceptCurrentNotice() {
-        let changed = lock.withLock { () -> Bool in
-            guard storedStateLocked() == .enabled else { return false }
+        let changed = defaults.withLock { defaults -> Bool in
+            guard Self.storedState(in: defaults) == .enabled else { return false }
             defaults.set(Self.currentNoticeVersion, forKey: Key.noticeVersion)
             defaults.synchronize()
             return true
@@ -95,7 +92,7 @@ public final class TelemetryConsentStore: @unchecked Sendable {
     /// Use the consent method of `TelemetryClient`, so that the backend stops before its caches are purged.
     @discardableResult
     public func setState(_ newState: TelemetryConsentState) -> UUID? {
-        let identifier = lock.withLock { () -> UUID? in
+        let identifier = defaults.withLock { defaults -> UUID? in
             switch newState {
             case .unset:
                 defaults.removeObject(forKey: Key.consent)
@@ -110,7 +107,8 @@ public final class TelemetryConsentStore: @unchecked Sendable {
                 defaults.synchronize()
                 return nil
             case .enabled:
-                let identifier = defaults.string(forKey: Key.installationID)
+                let identifier =
+                    defaults.string(forKey: Key.installationID)
                     .flatMap(UUID.init(uuidString:)) ?? UUID()
                 defaults.set(newState.rawValue, forKey: Key.consent)
                 defaults.set(identifier.uuidString.lowercased(), forKey: Key.installationID)
@@ -129,20 +127,22 @@ public final class TelemetryConsentStore: @unchecked Sendable {
 
     public func purgeAllCaches() {
         let root = telemetryCacheRoot
-        guard fileManager.fileExists(atPath: root.path) else { return }
-        try? fileManager.removeItem(at: root)
+        guard FileManager.default.fileExists(atPath: root.path) else { return }
+        try? FileManager.default.removeItem(at: root)
     }
 
     public var telemetryCacheRoot: URL {
         if let cacheRootOverride { return cacheRootOverride }
-        let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
+        let caches =
+            FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        return caches
+        return
+            caches
             .appendingPathComponent("Chiboard", isDirectory: true)
             .appendingPathComponent("Telemetry", isDirectory: true)
     }
 
-    private func storedStateLocked() -> TelemetryConsentState {
+    private static func storedState(in defaults: UserDefaults) -> TelemetryConsentState {
         defaults.string(forKey: Key.consent)
             .flatMap(TelemetryConsentState.init(rawValue:)) ?? .unset
     }
@@ -155,13 +155,5 @@ public final class TelemetryConsentStore: @unchecked Sendable {
             deliverImmediately: true
         )
         NotificationCenter.default.post(name: Self.changedNotification, object: self)
-    }
-}
-
-private extension NSLock {
-    func withLock<T>(_ body: () throws -> T) rethrows -> T {
-        lock()
-        defer { unlock() }
-        return try body()
     }
 }

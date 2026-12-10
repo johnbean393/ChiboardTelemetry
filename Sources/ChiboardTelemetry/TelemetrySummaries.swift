@@ -58,8 +58,10 @@ public struct TelemetryEngineDimensions: Equatable, Sendable {
     /// The lower bound of the bucket of installed memory, in gigabytes.
     public let memoryGigabytes: Int
 
-    public init(modelMajor: Int, modelMinor: Int, modelRevision: Int, modelQuantization: Int, contract: Int,
-                chipGeneration: Int, chipTier: TelemetryChipTier, memoryGigabytes: Int) {
+    public init(
+        modelMajor: Int, modelMinor: Int, modelRevision: Int, modelQuantization: Int, contract: Int,
+        chipGeneration: Int, chipTier: TelemetryChipTier, memoryGigabytes: Int
+    ) {
         self.modelMajor = min(max(0, modelMajor), 99)
         self.modelMinor = min(max(0, modelMinor), 99)
         self.modelRevision = min(max(0, modelRevision), 99_999_999)
@@ -98,7 +100,7 @@ public enum TelemetryAppID: String, CaseIterable, Sendable {
     public var category: TelemetryAppCategory {
         switch self {
         case .wechat, .qq, .dingtalk, .feishu, .wecom, .telegram, .slack, .discord, .messages, .teams, .whatsapp, .line,
-             .tencentMeeting, .qianniu, .jingmai:
+            .tencentMeeting, .qianniu, .jingmai:
             .chat
         case .safari, .chrome, .edge, .firefox: .browser
         case .wps, .word, .excel, .powerpoint, .pages, .numbers, .keynote: .office
@@ -448,8 +450,10 @@ public struct TelemetryTypingSummary: Equatable, Sendable {
     public private(set) var appLines: [TelemetryAppID: Int64]
     public private(set) var correctedLines: [TelemetryAppCategory: Int64]
 
-    public init(counts: TelemetryCounts<TelemetryTypingMetric> = .init(), appLines: [TelemetryAppID: Int64] = [:],
-                correctedLines: [TelemetryAppCategory: Int64] = [:]) {
+    public init(
+        counts: TelemetryCounts<TelemetryTypingMetric> = .init(), appLines: [TelemetryAppID: Int64] = [:],
+        correctedLines: [TelemetryAppCategory: Int64] = [:]
+    ) {
         self.counts = counts
         self.appLines = appLines.mapValues { min(max(0, $0), Int64(Int32.max)) }
         self.correctedLines = correctedLines.mapValues { min(max(0, $0), Int64(Int32.max)) }

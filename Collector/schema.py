@@ -486,7 +486,8 @@ ENVELOPE_FIELDS = {
     "events",
 }
 
-ROLES = {"input_method", "setup", "shortcuts"}
+# See "Delivery" in Documentation/TELEMETRY.md for `input_method`.
+ROLES = {"engine", "input_method", "setup", "shortcuts"}
 ENVIRONMENTS = {"prod", "test"}
 BACKENDS = {"metal", "cpu", "none"}
 # Setup pages that only schema 3 clients report.

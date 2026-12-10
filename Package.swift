@@ -1,4 +1,4 @@
-// swift-tools-version: 5.9
+// swift-tools-version: 6.0
 
 import PackageDescription
 
@@ -6,26 +6,26 @@ let package = Package(
     name: "ChiboardTelemetry",
     defaultLocalization: "en",
     platforms: [
-        .macOS(.v14),
+        .macOS(.v14)
     ],
     products: [
         .library(
             name: "ChiboardTelemetry",
             type: .static,
             targets: ["ChiboardTelemetry"]
-        ),
+        )
     ],
     dependencies: [
         .package(
             url: "https://github.com/microsoft/plcrashreporter.git",
             exact: "1.12.2"
-        ),
+        )
     ],
     targets: [
         .target(
             name: "ChiboardTelemetry",
             dependencies: [
-                .product(name: "CrashReporter", package: "plcrashreporter"),
+                .product(name: "CrashReporter", package: "plcrashreporter")
             ],
             resources: [
                 .process("Resources/PrivacyInfo.xcprivacy"),
@@ -38,5 +38,5 @@ let package = Package(
             dependencies: ["ChiboardTelemetry"]
         ),
     ],
-    swiftLanguageVersions: [.v5]
+    swiftLanguageModes: [.v6]
 )

@@ -1,4 +1,5 @@
 import Foundation
+import os
 import XCTest
 @testable import ChiboardTelemetry
 
@@ -6,7 +7,7 @@ final class TelemetryTests: XCTestCase {
     func testUnsetConsentIsOffAndDoesNotCreateIdentifier() throws {
         let fixture = try makeFixture()
         defer { fixture.cleanUp() }
-        var backendCreations = 0
+        let backendCreations = OSAllocatedUnfairLock(initialState: 0)
         let client = TelemetryClient(
             consentStore: fixture.store,
             bundle: Bundle(for: TelemetryTests.self),
@@ -14,9 +15,9 @@ final class TelemetryTests: XCTestCase {
                 "CHIBOARD_TELEMETRY_TEST_OVERRIDE": "1",
                 "CHIBOARD_TELEMETRY_COLLECTOR_URL": "https://collector.example.invalid/events",
             ],
-            now: Date.init,
+            now: { Date() },
             backendFactory: {
-                backendCreations += 1
+                backendCreations.withLock { $0 += 1 }
                 return RecordingTelemetryBackend()
             }
         )
@@ -25,10 +26,10 @@ final class TelemetryTests: XCTestCase {
         XCTAssertFalse(fixture.store.state.permitsCollection)
         XCTAssertNil(fixture.store.installationIDCreatingIfNeeded())
         XCTAssertNil(fixture.installationID)
-        client.start(role: .inputMethod)
+        client.start(role: .engine)
         client.record(.usage(.conversionsStarted))
         XCTAssertTrue(client.stop(timeout: 1))
-        XCTAssertEqual(backendCreations, 0)
+        XCTAssertEqual(backendCreations.withLock { $0 }, 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.cacheRoot.path))
     }
 
@@ -84,7 +85,7 @@ final class TelemetryTests: XCTestCase {
             backend: secondBackend
         )
 
-        firstClient.start(role: .inputMethod)
+        firstClient.start(role: .engine)
         secondClient.start(role: .shortcuts)
         wait(for: [started], timeout: 2)
 
@@ -106,14 +107,14 @@ final class TelemetryTests: XCTestCase {
         let fixture = try makeFixture()
         defer { fixture.cleanUp() }
         fixture.store.setState(.enabled)
-        var backendCreations = 0
+        let backendCreations = OSAllocatedUnfairLock(initialState: 0)
         let client = TelemetryClient(
             consentStore: fixture.store,
             bundle: Bundle(for: TelemetryTests.self),
             processEnvironment: ["CHIBOARD_TELEMETRY_TEST_OVERRIDE": "1"],
-            now: Date.init,
+            now: { Date() },
             backendFactory: {
-                backendCreations += 1
+                backendCreations.withLock { $0 += 1 }
                 return RecordingTelemetryBackend()
             }
         )
@@ -121,7 +122,7 @@ final class TelemetryTests: XCTestCase {
         client.start(role: .setup)
         XCTAssertTrue(client.stop(timeout: 1))
 
-        XCTAssertEqual(backendCreations, 0)
+        XCTAssertEqual(backendCreations.withLock { $0 }, 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.cacheRoot.path))
     }
 
@@ -143,6 +144,8 @@ final class TelemetryTests: XCTestCase {
             XCTAssertTrue(client.stop(timeout: 1))
 
             XCTAssertEqual(backend.configurations.map(\.role), [role])
+            let siblings: [TelemetryProcessRole] = role == .engine ? [.setup, .shortcuts] : []
+            XCTAssertEqual(backend.configurations.map(\.siblingCacheURLs), [siblings.map(fixture.store.cacheURL(for:))])
             XCTAssertEqual(backend.records.count, 1)
             XCTAssertEqual(backend.records.first?.name, .usageSummary)
             XCTAssertEqual(backend.value(for: .conversionsStarted), "2")
@@ -155,13 +158,13 @@ final class TelemetryTests: XCTestCase {
         let fixture = try makeFixture()
         defer { fixture.cleanUp() }
         fixture.store.setState(.enabled)
-        let cache = fixture.store.cacheURL(for: .inputMethod)
+        let cache = fixture.store.cacheURL(for: .engine)
         try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
         try Data("queued".utf8).write(to: cache.appendingPathComponent("report"))
         let backend = RecordingTelemetryBackend()
         let client = makeEnabledClient(store: fixture.store, backend: backend)
 
-        client.start(role: .inputMethod)
+        client.start(role: .engine)
         client.record(.usage(.conversionsStarted))
         client.setConsent(.disabled)
         XCTAssertTrue(client.stop(timeout: 1))
@@ -236,12 +239,12 @@ final class TelemetryTests: XCTestCase {
         started.assertForOverFulfill = false
         let backend = RecordingTelemetryBackend(onStart: { started.fulfill() })
         let client = makeEnabledClient(store: fixture.store, backend: backend)
-        client.start(role: .inputMethod)
+        client.start(role: .engine)
         wait(for: [started], timeout: 1)
         // A different process turned sharing off and on, which made a new identifier. This process has no notification yet.
         let second = UUID()
         fixture.defaults.set(second.uuidString.lowercased(), forKey: "telemetryInstallationID")
-        client.start(role: .inputMethod)
+        client.start(role: .engine)
         XCTAssertTrue(client.stop(timeout: 1))
         XCTAssertEqual(backend.configurations.map(\.installationID), [first, second])
         XCTAssertEqual(backend.discardCount, 1)
@@ -249,24 +252,25 @@ final class TelemetryTests: XCTestCase {
 
     func testSerializedEventSnapshots() throws {
         let context = TelemetryRecordContext(
-            role: .inputMethod,
+            role: .engine,
             release: "1.2.3+45",
             macOSVersion: "14.6",
             environment: .production
         )
         let usage = TelemetryRecordFactory.make(
-            event: .usageSummary(.init(
-                windowSeconds: 1_800,
-                conversionsStarted: 12,
-                conversionsApplied: 7,
-                conversionsFailed: 2,
-                conversionsRejected: 1,
-                conversionsStale: 4,
-                candidateRequests: 3,
-                candidateApplies: 2,
-                shortcutAttempts: 5,
-                shortcutSuccesses: 4
-            )),
+            event: .usageSummary(
+                .init(
+                    windowSeconds: 1_800,
+                    conversionsStarted: 12,
+                    conversionsApplied: 7,
+                    conversionsFailed: 2,
+                    conversionsRejected: 1,
+                    conversionsStale: 4,
+                    candidateRequests: 3,
+                    candidateApplies: 2,
+                    shortcutAttempts: 5,
+                    shortcutSuccesses: 4
+                )),
             context: context
         )
         XCTAssertEqual(
@@ -297,33 +301,37 @@ final class TelemetryTests: XCTestCase {
             try fixtureJSON(named: "setup-milestone")
         )
 
-        let crash = TelemetryRecord(name: .crash, fields: [
-            .init(key: .schemaVersion, value: "3"),
-            .init(key: .processRole, value: "input_method"),
-            .init(key: .release, value: "1.2.3+45"),
-            .init(key: .macOSVersion, value: "14.6"),
-            .init(key: .environment, value: "prod"),
-            .init(key: .crashID, value: "123e4567-e89b-42d3-a456-426614174000"),
-            .init(key: .signalName, value: "SIGABRT"),
-            .init(key: .signalCode, value: "0"),
-            .init(key: .rawSignature, value: String(repeating: "0", count: 64)),
-            .init(key: .frameCount, value: "1"),
-            .init(
-                key: .frames,
-                value: #"[{"image_kind":"app","image_offset":4096,"image_uuid":"123e4567-e89b-42d3-a456-426614174000"}]"#
-            ),
-        ])
+        let crash = TelemetryRecord(
+            name: .crash,
+            fields: [
+                .init(key: .schemaVersion, value: "3"),
+                .init(key: .processRole, value: "engine"),
+                .init(key: .release, value: "1.2.3+45"),
+                .init(key: .macOSVersion, value: "14.6"),
+                .init(key: .environment, value: "prod"),
+                .init(key: .crashID, value: "123e4567-e89b-42d3-a456-426614174000"),
+                .init(key: .signalName, value: "SIGABRT"),
+                .init(key: .signalCode, value: "0"),
+                .init(key: .rawSignature, value: String(repeating: "0", count: 64)),
+                .init(key: .frameCount, value: "1"),
+                .init(
+                    key: .frames,
+                    value: #"[{"image_kind":"app","image_offset":4096,"image_uuid":"123e4567-e89b-42d3-a456-426614174000"}]"#
+                ),
+            ])
         XCTAssertEqual(crash.canonicalJSON, try fixtureJSON(named: "crash"))
 
-        let terms = TelemetryRecordFactory.make(event: .termSummary(.init([
-            .termsManualChinese: 1, .termsLearnedChinese: 3, .suggestionsPending: 1, .suggestionsAccepted: 3,
-            .suggestionsDismissed: 2, .termLength2: 3, .termLength3: 1, .termSyllables2: 3, .termSyllables3: 1,
-            .keyFormFullPinyin: 2, .keyFormInitials: 1, .keyFormUnknown: 1, .examplesPerTerm0: 1, .examplesPerTerm2: 3,
-            .exampleLength1To10: 4, .exampleLength11To20: 2, .snapshotEntries: 4, .snapshotTokensBucket: 1,
-            .correctionsCandidateChoice: 5, .correctionsReconversion: 1, .correctionsRetype: 2, .suggestionsCreated: 1,
-            .suggestionAccepts: 1, .suggestionDismissals: 1, .termDeletes: 1, .deleteAge8To30Days: 1, .fireKeyMatches: 9,
-            .fireAlreadyCorrect: 7, .fireMissed: 2, .snapshotBuilds: 6, .snapshotChanges: 2,
-        ])), context: context)
+        let terms = TelemetryRecordFactory.make(
+            event: .termSummary(
+                .init([
+                    .termsManualChinese: 1, .termsLearnedChinese: 3, .suggestionsPending: 1, .suggestionsAccepted: 3,
+                    .suggestionsDismissed: 2, .termLength2: 3, .termLength3: 1, .termSyllables2: 3, .termSyllables3: 1,
+                    .keyFormFullPinyin: 2, .keyFormInitials: 1, .keyFormUnknown: 1, .examplesPerTerm0: 1, .examplesPerTerm2: 3,
+                    .exampleLength1To10: 4, .exampleLength11To20: 2, .snapshotEntries: 4, .snapshotTokensBucket: 1,
+                    .correctionsCandidateChoice: 5, .correctionsReconversion: 1, .correctionsRetype: 2, .suggestionsCreated: 1,
+                    .suggestionAccepts: 1, .suggestionDismissals: 1, .termDeletes: 1, .deleteAge8To30Days: 1, .fireKeyMatches: 9,
+                    .fireAlreadyCorrect: 7, .fireMissed: 2, .snapshotBuilds: 6, .snapshotChanges: 2,
+                ])), context: context)
         XCTAssertEqual(terms.canonicalJSON, try fixtureJSON(named: "term-summary"))
     }
 
@@ -332,7 +340,7 @@ final class TelemetryTests: XCTestCase {
         chipGeneration: 3, chipTier: .pro, memoryGigabytes: 36)
 
     private static let context = TelemetryRecordContext(
-        role: .inputMethod, release: "1.2.3+45", macOSVersion: "14.6", environment: .production)
+        role: .engine, release: "1.2.3+45", macOSVersion: "14.6", environment: .production)
 
     /// One record of each schema 3 event, with a few fields set.
     private static var summaryRecords: [(name: String, record: TelemetryRecord)] {
@@ -357,13 +365,15 @@ final class TelemetryTests: XCTestCase {
             .modelQueueUnder5: 2_700, .modelQueue300To1000: 40, .screen200To350: 2_500, .screen1000To2000: 30,
             .applyUnder5: 2_400, .apply50To150: 130,
         ])
-        let config = TelemetryConfigSnapshot(region: .cn, values: [
-            .settingConversionDelayMs: 50, .settingSwitchHUD: 1, .settingLookupCalls: 1,
-            .settingTypingHistory: 1, .settingAppLanguageZh: 1, .settingFuzzyZZh: 1, .settingFuzzyNL: 1,
-            .settingProfileJob: 1, .screenRecordingGranted: 1, .memoryPolicyFull: 1, .lookupToolsActive: 1,
-            .visionActive: 1, .profilePrefillTps: 1_450, .profileDecodeTps: 96, .profileCandidateMs: 310,
-            .poolEntriesBucket: 12_345, .installAgeDaysBucket: 45,
-        ])
+        let config = TelemetryConfigSnapshot(
+            region: .cn,
+            values: [
+                .settingConversionDelayMs: 50, .settingSwitchHUD: 1, .settingLookupCalls: 1,
+                .settingTypingHistory: 1, .settingAppLanguageZh: 1, .settingFuzzyZZh: 1, .settingFuzzyNL: 1,
+                .settingProfileJob: 1, .screenRecordingGranted: 1, .memoryPolicyFull: 1, .lookupToolsActive: 1,
+                .visionActive: 1, .profilePrefillTps: 1_450, .profileDecodeTps: 96, .profileCandidateMs: 310,
+                .poolEntriesBucket: 12_345, .installAgeDaysBucket: 45,
+            ])
         let replay = TelemetryCounts<TelemetryReplayMetric>([
             .replayProtocol: 1, .replayLines: 100, .replayExact: 81, .replayChars: 1_180, .replayCharErrors: 31,
             .replayCorrectedLines: 12, .replayCorrectedExact: 5, .replayCorrectedChars: 150,
@@ -371,15 +381,23 @@ final class TelemetryTests: XCTestCase {
         ])
         return [
             ("typing-summary", TelemetryRecordFactory.make(event: .typingSummary(dimensions, typing), context: context)),
-            ("performance-summary",
-             TelemetryRecordFactory.make(event: .performanceSummary(dimensions, performance), context: context)),
+            (
+                "performance-summary",
+                TelemetryRecordFactory.make(event: .performanceSummary(dimensions, performance), context: context)
+            ),
             ("config-snapshot", TelemetryRecordFactory.make(event: .configSnapshot(dimensions, config), context: context)),
             ("replay-score", TelemetryRecordFactory.make(event: .replayScore(dimensions, replay), context: context)),
-            ("model-download-result", TelemetryRecordFactory.make(
-                event: .modelDownloadResult(source: .mirror, result: .failed, seconds: 912, error: .network, background: true),
-                context: context)),
-            ("setup-milestone-documents", TelemetryRecordFactory.make(
-                event: .setupMilestone(.documentsComplete, result: .skipped), context: context)),
+            (
+                "model-download-result",
+                TelemetryRecordFactory.make(
+                    event: .modelDownloadResult(source: .mirror, result: .failed, seconds: 912, error: .network, background: true),
+                    context: context)
+            ),
+            (
+                "setup-milestone-documents",
+                TelemetryRecordFactory.make(
+                    event: .setupMilestone(.documentsComplete, result: .skipped), context: context)
+            ),
         ]
     }
 
@@ -395,8 +413,10 @@ final class TelemetryTests: XCTestCase {
 
     func testSchema3SummariesHaveExactNumericFieldSets() throws {
         let common: Set = ["event", "schema_version", "process_role", "release", "macos_version", "environment"]
-        let dimensions: Set = ["model_major", "model_minor", "model_revision", "model_quant", "contract",
-                               "chip_generation", "chip_tier", "memory_gb"]
+        let dimensions: Set = [
+            "model_major", "model_minor", "model_revision", "model_quant", "contract",
+            "chip_generation", "chip_tier", "memory_gb",
+        ]
         let day: Set = ["window_seconds"]
         let expected: [String: Set<String>] = [
             "typing-summary": common.union(dimensions).union(day)
@@ -434,9 +454,11 @@ final class TelemetryTests: XCTestCase {
         XCTAssertEqual(dimensions.contract, 0)
         // Q3_K_M, the quantization for Macs with the lowest memory bandwidth, keeps its number.
         for bits in [3, 4, 5, 6, 8] {
-            XCTAssertEqual(TelemetryEngineDimensions(
-                modelMajor: 1, modelMinor: 2, modelRevision: 0, modelQuantization: bits, contract: 5,
-                chipGeneration: 1, chipTier: .base, memoryGigabytes: 8).modelQuantization, bits)
+            XCTAssertEqual(
+                TelemetryEngineDimensions(
+                    modelMajor: 1, modelMinor: 2, modelRevision: 0, modelQuantization: bits, contract: 5,
+                    chipGeneration: 1, chipTier: .base, memoryGigabytes: 8
+                ).modelQuantization, bits)
         }
         XCTAssertEqual(dimensions.memoryGigabytes, 16)
 
@@ -444,10 +466,12 @@ final class TelemetryTests: XCTestCase {
         XCTAssertEqual(counts[.lines], 0)
         XCTAssertEqual(counts[.keysTyped], Int64(Int32.max))
 
-        let config = TelemetryConfigSnapshot(region: .other, values: [
-            .settingTraditional: 7, .settingConversionDelayMs: 900, .settingProfileJob: 5,
-            .poolEntriesBucket: 999, .installAgeDaysBucket: 400,
-        ])
+        let config = TelemetryConfigSnapshot(
+            region: .other,
+            values: [
+                .settingTraditional: 7, .settingConversionDelayMs: 900, .settingProfileJob: 5,
+                .poolEntriesBucket: 999, .installAgeDaysBucket: 400,
+            ])
         XCTAssertEqual(config.values[.settingTraditional], 1)
         XCTAssertEqual(config.values[.settingConversionDelayMs], 500)
         XCTAssertEqual(config.values[.settingProfileJob], 1)
@@ -459,8 +483,9 @@ final class TelemetryTests: XCTestCase {
         XCTAssertEqual(replay[.replayProtocol], 99)
 
         let record = TelemetryRecordFactory.make(
-            event: .modelDownloadResult(source: .primary, result: .success, seconds: 99_999_999, error: .none,
-                                        background: false),
+            event: .modelDownloadResult(
+                source: .primary, result: .success, seconds: 99_999_999, error: .none,
+                background: false),
             context: Self.context)
         XCTAssertEqual(record.fields.first { $0.key == .seconds }?.value, "604800")
     }
@@ -486,7 +511,7 @@ final class TelemetryTests: XCTestCase {
         ]
         let earlier = RecordingTelemetryBackend()
         let client = makeEnabledClient(store: fixture.store, backend: earlier)
-        client.start(role: .inputMethod)
+        client.start(role: .engine)
         events.forEach(client.record)
         client.record(.termSummary(.init([.fireKeyMatches: 3])))
         client.record(.setupMilestone(.modelReady, result: .success))
@@ -501,13 +526,15 @@ final class TelemetryTests: XCTestCase {
 
         let current = RecordingTelemetryBackend()
         let accepted = makeEnabledClient(store: fixture.store, backend: current)
-        accepted.start(role: .inputMethod)
+        accepted.start(role: .engine)
         events.forEach(accepted.record)
         XCTAssertTrue(accepted.stop(timeout: 1))
-        XCTAssertEqual(current.records.map(\.name), [
-            .typingSummary, .performanceSummary, .configSnapshot, .replayScore, .modelDownloadResult,
-            .setupMilestone, .setupMilestone,
-        ])
+        XCTAssertEqual(
+            current.records.map(\.name),
+            [
+                .typingSummary, .performanceSummary, .configSnapshot, .replayScore, .modelDownloadResult,
+                .setupMilestone, .setupMilestone,
+            ])
     }
 
     func testAcceptingTheNoticeDoesNothingWhileSharingIsOff() throws {
@@ -525,8 +552,9 @@ final class TelemetryTests: XCTestCase {
     }
 
     func testTermSummaryIsNumericOnlyWithAnExactFieldSet() throws {
-        let context = TelemetryRecordContext(role: .inputMethod, release: "1.0+1", macOSVersion: "15.0",
-                                             environment: .test)
+        let context = TelemetryRecordContext(
+            role: .engine, release: "1.0+1", macOSVersion: "15.0",
+            environment: .test)
         let record = TelemetryRecordFactory.make(
             event: .termSummary(.init([.fireKeyMatches: -4, .fireMissed: Int64.max, .snapshotEntries: 12])),
             context: context)
@@ -578,31 +606,34 @@ final class TelemetryTests: XCTestCase {
             macOSVersion: "15.0",
             environment: .test
         )
-        let records = [
-            TelemetryRecordFactory.make(
-                event: .usageSummary(.init(conversionsStarted: 1)),
-                context: context
-            ),
-            TelemetryRecordFactory.make(
-                event: .modelLoadResult(
-                    success: true,
-                    backend: .cpu,
-                    loadMilliseconds: 8,
-                    errorCode: .none
+        let records =
+            [
+                TelemetryRecordFactory.make(
+                    event: .usageSummary(.init(conversionsStarted: 1)),
+                    context: context
                 ),
-                context: context
-            ),
-            TelemetryRecordFactory.make(
-                event: .setupMilestone(.tutorialComplete, result: .skipped),
-                context: context
-            ),
-            TelemetryRecordFactory.make(event: .termSummary(.init([.termsLearnedChinese: 2])), context: context),
-        ] + Self.summaryRecords.map(\.record)
+                TelemetryRecordFactory.make(
+                    event: .modelLoadResult(
+                        success: true,
+                        backend: .cpu,
+                        loadMilliseconds: 8,
+                        errorCode: .none
+                    ),
+                    context: context
+                ),
+                TelemetryRecordFactory.make(
+                    event: .setupMilestone(.tutorialComplete, result: .skipped),
+                    context: context
+                ),
+                TelemetryRecordFactory.make(event: .termSummary(.init([.termsLearnedChinese: 2])), context: context),
+            ] + Self.summaryRecords.map(\.record)
 
-        XCTAssertEqual(Set(TelemetryRecordName.allCases), [
-            .usageSummary, .modelLoadResult, .setupMilestone, .termSummary, .crash,
-            .typingSummary, .performanceSummary, .configSnapshot, .replayScore, .modelDownloadResult,
-        ])
+        XCTAssertEqual(
+            Set(TelemetryRecordName.allCases),
+            [
+                .usageSummary, .modelLoadResult, .setupMilestone, .termSummary, .crash,
+                .typingSummary, .performanceSummary, .configSnapshot, .replayScore, .modelDownloadResult,
+            ])
         for record in records {
             let data = try XCTUnwrap(record.canonicalJSON.data(using: .utf8))
             let object = try XCTUnwrap(
@@ -660,7 +691,7 @@ final class TelemetryTests: XCTestCase {
     private func makeEnabledClient(
         store: TelemetryConsentStore,
         backend: RecordingTelemetryBackend,
-        now: @escaping () -> Date = Date.init
+        now: @escaping @Sendable () -> Date = { Date() }
     ) -> TelemetryClient {
         TelemetryClient(
             consentStore: store,
@@ -690,8 +721,10 @@ final class TelemetryTests: XCTestCase {
     }
 
     func testTermSummaryClampsToTheCollectorsBounds() {
-        let summary = TelemetryTermSummary([.snapshotEntries: 65, .snapshotTokensBucket: 300, .manualAdds: -1,
-                                            .fireMissed: Int64(Int32.max) + 1])
+        let summary = TelemetryTermSummary([
+            .snapshotEntries: 65, .snapshotTokensBucket: 300, .manualAdds: -1,
+            .fireMissed: Int64(Int32.max) + 1,
+        ])
         XCTAssertEqual(summary[.snapshotEntries], 64)
         XCTAssertEqual(summary[.snapshotTokensBucket], 256)
         XCTAssertEqual(summary[.manualAdds], 0)
@@ -721,24 +754,41 @@ private struct TelemetryFixture {
     }
 }
 
+/// The client's queue calls this backend, and the test reads it, so its record has a lock.
 private final class RecordingTelemetryBackend: TelemetryBackend {
+    private struct Recorded {
+        var configurations: [TelemetryBackendConfiguration] = []
+        var records: [TelemetryRecord] = []
+        var flushCount = 0
+        var stopCount = 0
+        var discardCount = 0
+        var calls: [String] = []
+        var uploadDeadlines: [DispatchTime] = []
+        var onFlush: (@Sendable () -> Void)?
+    }
+
     private let stopDelay: TimeInterval
-    private let onStart: (() -> Void)?
-    private let onStop: (() -> Void)?
-    private(set) var configurations: [TelemetryBackendConfiguration] = []
-    private(set) var records: [TelemetryRecord] = []
-    private(set) var flushCount = 0
-    private(set) var stopCount = 0
-    private(set) var discardCount = 0
+    private let onStart: (@Sendable () -> Void)?
+    private let onStop: (@Sendable () -> Void)?
+    private let recorded = OSAllocatedUnfairLock(uncheckedState: Recorded())
+
+    var configurations: [TelemetryBackendConfiguration] { recorded.withLockUnchecked { $0.configurations } }
+    var records: [TelemetryRecord] { recorded.withLockUnchecked { $0.records } }
+    var flushCount: Int { recorded.withLockUnchecked { $0.flushCount } }
+    var stopCount: Int { recorded.withLockUnchecked { $0.stopCount } }
+    var discardCount: Int { recorded.withLockUnchecked { $0.discardCount } }
     /// The backend calls in order: "report", "flush", "wait", "stop", "discard".
-    private(set) var calls: [String] = []
-    private(set) var uploadDeadlines: [DispatchTime] = []
-    var onFlush: (() -> Void)?
+    var calls: [String] { recorded.withLockUnchecked { $0.calls } }
+    var uploadDeadlines: [DispatchTime] { recorded.withLockUnchecked { $0.uploadDeadlines } }
+    var onFlush: (@Sendable () -> Void)? {
+        get { recorded.withLockUnchecked { $0.onFlush } }
+        set { recorded.withLockUnchecked { $0.onFlush = newValue } }
+    }
 
     init(
         stopDelay: TimeInterval = 0,
-        onStart: (() -> Void)? = nil,
-        onStop: (() -> Void)? = nil
+        onStart: (@Sendable () -> Void)? = nil,
+        onStop: (@Sendable () -> Void)? = nil
     ) {
         self.stopDelay = stopDelay
         self.onStart = onStart
@@ -746,38 +796,48 @@ private final class RecordingTelemetryBackend: TelemetryBackend {
     }
 
     func start(configuration: TelemetryBackendConfiguration) -> Bool {
-        configurations.append(configuration)
+        recorded.withLockUnchecked { $0.configurations.append(configuration) }
         onStart?()
         return true
     }
 
     func report(_ record: TelemetryRecord) {
-        records.append(record)
-        calls.append("report")
+        recorded.withLockUnchecked {
+            $0.records.append(record)
+            $0.calls.append("report")
+        }
     }
 
     func flush() {
-        flushCount += 1
-        calls.append("flush")
+        recorded.withLockUnchecked {
+            $0.flushCount += 1
+            $0.calls.append("flush")
+        }
         onFlush?()
     }
 
     func stop() {
         if stopDelay > 0 { Thread.sleep(forTimeInterval: stopDelay) }
-        stopCount += 1
-        calls.append("stop")
+        recorded.withLockUnchecked {
+            $0.stopCount += 1
+            $0.calls.append("stop")
+        }
         onStop?()
     }
 
     func discard() {
-        discardCount += 1
-        calls.append("discard")
+        recorded.withLockUnchecked {
+            $0.discardCount += 1
+            $0.calls.append("discard")
+        }
         onStop?()
     }
 
     func waitForUploads(until deadline: DispatchTime) {
-        uploadDeadlines.append(deadline)
-        calls.append("wait")
+        recorded.withLockUnchecked {
+            $0.uploadDeadlines.append(deadline)
+            $0.calls.append("wait")
+        }
     }
 
     func value(for key: TelemetryFieldKey) -> String? {

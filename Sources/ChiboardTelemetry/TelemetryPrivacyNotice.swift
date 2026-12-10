@@ -7,12 +7,14 @@ public enum TelemetryPrivacyNoticeLanguage: String, CaseIterable, Sendable {
 
 public enum TelemetryPrivacyNotice {
     public static func text(language: TelemetryPrivacyNoticeLanguage) -> String {
-        guard let url = Bundle.module.url(
-            forResource: "PrivacyNotice",
-            withExtension: "txt",
-            subdirectory: nil,
-            localization: language.rawValue
-        ), let text = try? String(contentsOf: url, encoding: .utf8) else {
+        guard
+            let url = Bundle.module.url(
+                forResource: "PrivacyNotice",
+                withExtension: "txt",
+                subdirectory: nil,
+                localization: language.rawValue
+            ), let text = try? String(contentsOf: url, encoding: .utf8)
+        else {
             return "Privacy notice unavailable. Contact johnbean393@gmail.com."
         }
         return text

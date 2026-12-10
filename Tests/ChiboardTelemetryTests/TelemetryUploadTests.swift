@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 import XCTest
 @testable import ChiboardTelemetry
 
@@ -61,8 +62,9 @@ final class TelemetryUploadTests: XCTestCase {
         waitUntil { StubCollector.received.count >= 7 && self.queued() == 5 }
         backend.waitForUploads(until: .now() + 5)
         let sent = StubCollector.received.compactMap { $0["milestone"] }
-        XCTAssertEqual(sent.filter { $0 != TelemetrySetupMilestone.modelReady.rawValue }.sorted(),
-                       ["documents_complete", "tutorial_complete"])
+        XCTAssertEqual(
+            sent.filter { $0 != TelemetrySetupMilestone.modelReady.rawValue }.sorted(),
+            ["documents_complete", "tutorial_complete"])
         XCTAssertEqual(sent.count, 7, "a refused record is not tried again at once")
         backend.flush()
         backend.waitForUploads(until: .now() + 5)
@@ -82,10 +84,13 @@ final class TelemetryUploadTests: XCTestCase {
     /// Without a network, as at login before Wi-Fi connects, the queue tries again soon.
     /// It does not wait for the regular flush, which occurs each half hour.
     func testAnUnreachableCollectorIsTriedAgainSoon() throws {
-        var failures = 1
+        let failures = OSAllocatedUnfairLock(initialState: 1)
         StubCollector.respond = { _ in
-            if failures > 0 {
-                failures -= 1
+            let fails = failures.withLock { left in
+                defer { left = max(0, left - 1) }
+                return left > 0
+            }
+            if fails {
                 return .failure(URLError(.notConnectedToInternet))
             }
             return .status(202)
@@ -137,7 +142,7 @@ final class TelemetryUploadTests: XCTestCase {
         backend.flush()
         waitUntil { StubCollector.received.count == 1 }
         backend.waitForUploads(until: .now() + 5)
-        let queue = root.appendingPathComponent("input_method/Queue")
+        let queue = root.appendingPathComponent("engine/Queue")
         let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: queue, includingPropertiesForKeys: nil).first)
         let stored = try String(contentsOf: file, encoding: .utf8)
         XCTAssertFalse(stored.contains("signature"), "the queue keeps the record unsigned")
@@ -148,52 +153,17 @@ final class TelemetryUploadTests: XCTestCase {
         waitUntil { self.queued() == 0 }
         let envelopes = StubCollector.envelopes
         guard envelopes.count == 2 else { return XCTFail("expected one retry, got \(envelopes.count - 1)") }
-        XCTAssertEqual(envelopes[0]["batch_id"] as? String, envelopes[1]["batch_id"] as? String,
-                       "a retry is the same batch to the collector")
+        XCTAssertEqual(
+            envelopes[0]["batch_id"] as? String, envelopes[1]["batch_id"] as? String,
+            "a retry is the same batch to the collector")
         XCTAssertGreaterThan(try XCTUnwrap(envelopes[1]["sent_at"] as? Int), try XCTUnwrap(envelopes[0]["sent_at"] as? Int))
         XCTAssertEqual(envelopes[1]["installation_id"] as? String, installationID.uuidString.lowercased())
         backend.stop()
     }
 
-    /// A record that release 0.0.37 (135) signed and queued still goes.
-    func testARecordQueuedSignedByAnEarlierBuildIsSent() throws {
-        StubCollector.respond = { _ in .status(202) }
-        let queue = root.appendingPathComponent("input_method/Queue", isDirectory: true)
-        try FileManager.default.createDirectory(at: queue, withIntermediateDirectories: true)
-        let twoDaysAgo = Date().addingTimeInterval(-2 * 86_400)
-        let batch = try TelemetrySignedBatch(records: [record(.tutorialComplete)], installationID: installationID,
-                                             key: Curve25519.Signing.PrivateKey(), now: twoDaysAgo)
-        let queuedEnvelope = ["signature": batch.signature, "body": batch.body.base64EncodedString()]
-        try JSONSerialization.data(withJSONObject: queuedEnvelope)
-            .write(to: queue.appendingPathComponent(batch.batchID.uuidString.lowercased() + ".json"))
-        let backend = try makeBackend()
-        waitUntil { self.queued() == 0 }
-        XCTAssertEqual(StubCollector.received.first?["milestone"], "tutorial_complete")
-        // Signed again with the current time, so a record older than one day still goes.
-        let envelope = try XCTUnwrap(StubCollector.envelopes.first)
-        XCTAssertEqual(envelope["batch_id"] as? String, batch.batchID.uuidString.lowercased())
-        let sentAt = try XCTUnwrap(envelope["sent_at"] as? Int)
-        XCTAssertLessThan(abs(Double(sentAt) - Date().timeIntervalSince1970), 60)
-        backend.stop()
-    }
-
-    func testALegacyRecordUnderAnotherIdentifierIsDropped() throws {
-        let queue = root.appendingPathComponent("input_method/Queue", isDirectory: true)
-        try FileManager.default.createDirectory(at: queue, withIntermediateDirectories: true)
-        let batch = try TelemetrySignedBatch(records: [record(.tutorialComplete)], installationID: UUID(),
-                                             key: Curve25519.Signing.PrivateKey())
-        try JSONSerialization.data(withJSONObject: ["signature": batch.signature,
-                                                     "body": batch.body.base64EncodedString()])
-            .write(to: queue.appendingPathComponent(batch.batchID.uuidString.lowercased() + ".json"))
-        let backend = try makeBackend()
-        waitUntil { self.queued() == 0 }
-        XCTAssertTrue(StubCollector.received.isEmpty)
-        backend.stop()
-    }
-
     func testARecordQueuedUnderAnotherIdentifierIsDropped() throws {
         StubCollector.respond = { _ in .status(202) }
-        let queue = root.appendingPathComponent("input_method/Queue", isDirectory: true)
+        let queue = root.appendingPathComponent("engine/Queue", isDirectory: true)
         try FileManager.default.createDirectory(at: queue, withIntermediateDirectories: true)
         let batchID = UUID().uuidString.lowercased()
         try JSONSerialization.data(withJSONObject: [
@@ -211,10 +181,11 @@ final class TelemetryUploadTests: XCTestCase {
         StubCollector.respond = { _ in .status(202) }
         let backend = try makeBackend()
         backend.report(record(.modelReady))
-        let queue = root.appendingPathComponent("input_method/Queue")
+        let queue = root.appendingPathComponent("engine/Queue")
         let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: queue, includingPropertiesForKeys: nil).first)
-        try FileManager.default.setAttributes([.creationDate: Date().addingTimeInterval(-8 * 86_400)],
-                                              ofItemAtPath: file.path)
+        try FileManager.default.setAttributes(
+            [.creationDate: Date().addingTimeInterval(-8 * 86_400)],
+            ofItemAtPath: file.path)
         backend.flush()
         backend.waitForUploads(until: .now() + 5)
         XCTAssertTrue(StubCollector.received.isEmpty)
@@ -225,7 +196,7 @@ final class TelemetryUploadTests: XCTestCase {
     func testARecordAnotherProcessIsSendingIsLeftToIt() throws {
         StubCollector.respond = { _ in .status(202) }
         let backend = try makeBackend(firstRetryDelay: 0.3)
-        let queue = root.appendingPathComponent("input_method/Queue")
+        let queue = root.appendingPathComponent("engine/Queue")
         backend.report(record(.modelReady))
         let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: queue, includingPropertiesForKeys: nil).first)
         let other = open(file.path, O_RDONLY | O_EXLOCK)
@@ -244,10 +215,10 @@ final class TelemetryUploadTests: XCTestCase {
     /// Sharing turned off in a different process stops uploads before this process gets the notification.
     func testNothingIsSentOnceSharingIsOff() throws {
         StubCollector.respond = { _ in .status(202) }
-        var sharing = true
+        let sharing = OSAllocatedUnfairLock(initialState: true)
         let id = installationID
-        let backend = try makeBackend(currentInstallationID: { sharing ? id : nil })
-        sharing = false
+        let backend = try makeBackend(currentInstallationID: { sharing.withLock { $0 } ? id : nil })
+        sharing.withLock { $0 = false }
         backend.report(record(.modelReady))
         backend.flush()
         backend.waitForUploads(until: .now() + 5)
@@ -256,9 +227,8 @@ final class TelemetryUploadTests: XCTestCase {
         backend.stop()
     }
 
-    /// The input method sends the records in the Setup queue when they are a few minutes old.
     /// While Setup is open, it sends its own recent records.
-    func testTheInputMethodSendsSetupsOlderRecords() throws {
+    func testTheEngineSendsSetupsOlderRecords() throws {
         StubCollector.respond = { _ in .status(202) }
         try queueInSetup(.tutorialComplete)
         let recent = try makeBackend(siblingRecordAge: 3600)
@@ -300,7 +270,7 @@ final class TelemetryUploadTests: XCTestCase {
         firstRetryDelay: TimeInterval = 60,
         siblingRecordAge: TimeInterval = 3600,
         refusalHold: TimeInterval = 3600,
-        currentInstallationID: (() -> UUID?)? = nil
+        currentInstallationID: (@Sendable () -> UUID?)? = nil
     ) throws -> CollectorTelemetryBackend {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubCollector.self]
@@ -313,28 +283,30 @@ final class TelemetryUploadTests: XCTestCase {
             loadSigningKey: { key }
         )
         let installationID = self.installationID
-        let started = backend.start(configuration: .init(
-            collectorURL: try XCTUnwrap(URL(string: "https://collector.example.invalid/events")),
-            installationID: installationID,
-            role: .inputMethod,
-            release: "1.2.3+45",
-            environment: .test,
-            cacheURL: root.appendingPathComponent("input_method", isDirectory: true),
-            siblingCacheURLs: [root.appendingPathComponent("setup", isDirectory: true)],
-            currentInstallationID: currentInstallationID ?? { installationID }
-        ))
+        let started = backend.start(
+            configuration: .init(
+                collectorURL: try XCTUnwrap(URL(string: "https://collector.example.invalid/events")),
+                installationID: installationID,
+                role: .engine,
+                release: "1.2.3+45",
+                environment: .test,
+                cacheURL: root.appendingPathComponent("engine", isDirectory: true),
+                siblingCacheURLs: [root.appendingPathComponent("setup", isDirectory: true)],
+                currentInstallationID: currentInstallationID ?? { installationID }
+            ))
         XCTAssertTrue(started)
         return backend
     }
 
-    private func record(_ milestone: TelemetrySetupMilestone) -> TelemetryRecord {
+    private func record(_ milestone: TelemetrySetupMilestone, release: String = "1.2.3+45") -> TelemetryRecord {
         TelemetryRecordFactory.make(
             event: .setupMilestone(milestone, result: .success),
-            context: TelemetryRecordContext(role: .setup, release: "1.2.3+45", macOSVersion: "14.6",
-                                            environment: .test))
+            context: TelemetryRecordContext(
+                role: .setup, release: release, macOSVersion: "14.6",
+                environment: .test))
     }
 
-    private func queued(_ role: String = "input_method") -> Int {
+    private func queued(_ role: String = "engine") -> Int {
         let queue = root.appendingPathComponent(role).appendingPathComponent("Queue", isDirectory: true)
         return ((try? FileManager.default.contentsOfDirectory(atPath: queue.path)) ?? [])
             .filter { $0.hasSuffix(".json") }.count
@@ -361,85 +333,90 @@ final class TelemetryUploadTests: XCTestCase {
 
 /// A stub collector. It answers each signed batch from its one event.
 private final class StubCollector: URLProtocol {
-    enum Response {
+    enum Response: Sendable {
         case status(Int)
         case failure(Error)
     }
 
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var _respond: ([String: String]) -> Response = { _ in .status(202) }
-    nonisolated(unsafe) private static var _received: [[String: String]] = []
-    nonisolated(unsafe) private static var _envelopes: [[String: Any]] = []
-    nonisolated(unsafe) private static var _delay: TimeInterval = 0
+    private struct Collector {
+        var respond: @Sendable ([String: String]) -> Response = { _ in .status(202) }
+        var received: [[String: String]] = []
+        /// Each request body, as JSON.
+        var envelopes: [Data] = []
+        var delay: TimeInterval = 0
+    }
 
-    static var respond: ([String: String]) -> Response {
-        get { lock.withLock { _respond } }
-        set { lock.withLock { _respond = newValue } }
+    private static let collector = OSAllocatedUnfairLock(initialState: Collector())
+
+    static var respond: @Sendable ([String: String]) -> Response {
+        get { collector.withLock { $0.respond } }
+        set { collector.withLock { $0.respond = newValue } }
     }
     static var delay: TimeInterval {
-        get { lock.withLock { _delay } }
-        set { lock.withLock { _delay = newValue } }
+        get { collector.withLock { $0.delay } }
+        set { collector.withLock { $0.delay = newValue } }
     }
-    static var received: [[String: String]] { lock.withLock { _received } }
-    static var envelopes: [[String: Any]] { lock.withLock { _envelopes } }
+    static var received: [[String: String]] { collector.withLock { $0.received } }
+    static var envelopes: [[String: Any]] { collector.withLock { $0.envelopes }.map(object(in:)) }
 
     static func reset() {
-        lock.withLock {
-            _respond = { _ in .status(202) }
-            _received = []
-            _envelopes = []
-            _delay = 0
-        }
+        collector.withLock { $0 = Collector() }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
-    private let stateLock = NSLock()
-    private var stopped = false
+    private let stopped = OSAllocatedUnfairLock(initialState: false)
 
     override func startLoading() {
-        let envelope = Self.envelope(in: request)
-        let event = (envelope["events"] as? [[String: String]])?.first ?? [:]
-        let (response, delay) = Self.lock.withLock { () -> (Response, TimeInterval) in
-            Self._received.append(event)
-            Self._envelopes.append(envelope)
-            return (Self._respond(event), Self._delay)
+        let body = Self.body(of: request)
+        let event = (Self.object(in: body)["events"] as? [[String: String]])?.first ?? [:]
+        let (response, delay) = Self.collector.withLock { collector -> (Response, TimeInterval) in
+            collector.received.append(event)
+            collector.envelopes.append(body)
+            return (collector.respond(event), collector.delay)
         }
-        DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [self] in
-            // A cancelled request gives no answer, even after its test ended.
-            guard stateLock.withLock({ !stopped }) else { return }
-            switch response {
-            case let .status(code):
-                let http = HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!
-                client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
-                client?.urlProtocol(self, didLoad: Data("{}".utf8))
-                client?.urlProtocolDidFinishLoading(self)
-            case let .failure(error):
-                client?.urlProtocol(self, didFailWithError: error)
-            }
+        // `URLProtocol` is not `Sendable`.
+        let loading = OSAllocatedUnfairLock(uncheckedState: self)
+        DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
+            loading.withLockUnchecked { $0.answer(response) }
+        }
+    }
+
+    private func answer(_ response: Response) {
+        // A cancelled request gives no answer, even after its test ended.
+        guard stopped.withLock({ !$0 }) else { return }
+        switch response {
+        case let .status(code):
+            let http = HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data("{}".utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        case let .failure(error):
+            client?.urlProtocol(self, didFailWithError: error)
         }
     }
 
     override func stopLoading() {
-        stateLock.withLock { stopped = true }
+        stopped.withLock { $0 = true }
     }
 
-    private static func envelope(in request: URLRequest) -> [String: Any] {
-        var body = request.httpBody
-        if body == nil, let stream = request.httpBodyStream {
-            stream.open()
-            defer { stream.close() }
-            var data = Data()
-            var buffer = [UInt8](repeating: 0, count: 4096)
-            while stream.hasBytesAvailable {
-                let count = stream.read(&buffer, maxLength: buffer.count)
-                guard count > 0 else { break }
-                data.append(buffer, count: count)
-            }
-            body = data
+    private static func body(of request: URLRequest) -> Data {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count > 0 else { break }
+            data.append(buffer, count: count)
         }
-        guard let body, let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return [:] }
-        return object
+        return data
+    }
+
+    private static func object(in body: Data) -> [String: Any] {
+        (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
     }
 }

@@ -1,8 +1,9 @@
 import CryptoKit
 import Foundation
+import os
 import Security
 
-struct TelemetryBackendConfiguration {
+struct TelemetryBackendConfiguration: Sendable {
     let collectorURL: URL
     let installationID: UUID
     let role: TelemetryProcessRole
@@ -15,10 +16,10 @@ struct TelemetryBackendConfiguration {
     var siblingCacheURLs: [URL] = []
     /// The installation identifier while sharing is on. Each upload reads it when it starts.
     /// Thus sharing turned off in a different process stops the upload before this process gets the notification.
-    var currentInstallationID: () -> UUID? = { nil }
+    var currentInstallationID: @Sendable () -> UUID? = { nil }
 }
 
-protocol TelemetryBackend: AnyObject {
+protocol TelemetryBackend: AnyObject, Sendable {
     func start(configuration: TelemetryBackendConfiguration) -> Bool
     func report(_ record: TelemetryRecord)
     func flush()
@@ -87,25 +88,12 @@ struct TelemetrySignedBatch {
 
     let body: Data
     let signature: String
-    let batchID: UUID
-
-    init(
-        records: [TelemetryRecord],
-        installationID: UUID,
-        key: Curve25519.Signing.PrivateKey,
-        now: Date = Date(),
-        batchID: UUID = UUID()
-    ) throws {
-        try self.init(events: records.map(\.event), installationID: installationID, key: key, now: now,
-                      batchID: batchID)
-    }
 
     init(
         events: [[String: String]],
         installationID: UUID,
         key: Curve25519.Signing.PrivateKey,
-        now: Date = Date(),
-        batchID: UUID = UUID()
+        batchID: UUID
     ) throws {
         guard !events.isEmpty, events.count <= 50 else { throw EncodingError.invalidCount }
         let publicKey = key.publicKey.rawRepresentation
@@ -113,7 +101,7 @@ struct TelemetrySignedBatch {
         let object: [String: Any] = [
             "schema_version": Self.schemaVersion,
             "batch_id": batchID.uuidString.lowercased(),
-            "sent_at": Int(now.timeIntervalSince1970),
+            "sent_at": Int(Date().timeIntervalSince1970),
             "installation_id": installationID.uuidString.lowercased(),
             "key_id": keyID,
             "public_key": Self.base64URL(publicKey),
@@ -124,7 +112,6 @@ struct TelemetrySignedBatch {
             options: [.sortedKeys, .withoutEscapingSlashes]
         )
         signature = Self.base64URL(try key.signature(for: body))
-        self.batchID = batchID
     }
 
     private static func base64URL(_ data: Data) -> String {
@@ -142,7 +129,7 @@ struct TelemetrySignedBatch {
 /// The backend signs a record when it sends it, not when it queues it.
 /// The collector accepts a batch signed in the last day, but a record can wait in the queue for up to a week.
 /// No Alibaba credential goes into the app.
-final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
+final class CollectorTelemetryBackend: TelemetryBackend, Sendable {
     /// The first wait before a new try for a queue that could not reach the collector.
     /// Each consecutive failure doubles it, up to the regular aggregation interval.
     static let firstRetryDelay: TimeInterval = 60
@@ -152,60 +139,63 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
     static let concurrentUploads = 3
     static let maximumRecordAge: TimeInterval = 7 * 24 * 60 * 60
 
-    private let fileManager: FileManager
     private let session: URLSession
-    private let loadSigningKey: () throws -> Curve25519.Signing.PrivateKey
+    private let loadSigningKey: @Sendable () throws -> Curve25519.Signing.PrivateKey
     private let firstRetryDelay: TimeInterval
     private let siblingRecordAge: TimeInterval
     private let refusalHold: TimeInterval
-    private let lock = NSLock()
+    private let state: OSAllocatedUnfairLock<State>
     private let inFlight = DispatchGroup()
-    private var configuration: TelemetryBackendConfiguration?
-    private var signingKey: Curve25519.Signing.PrivateKey?
-    /// Files reserved for an upload, from their selection to the answer.
-    private var uploads: Set<URL> = []
-    private var requests: [URL: URLSessionDataTask] = [:]
-    /// Files that were refused, not delivered, or that a different process sends, and the time of the next try.
-    /// The files after them go in the meantime.
-    private var held: [URL: Date] = [:]
-    private var running = false
-    /// The time of the scheduled retry, if there is one.
-    private var retryAt: Date?
-    private var retryDelay: TimeInterval
+
+    private struct State: Sendable {
+        var configuration: TelemetryBackendConfiguration?
+        var signingKey: Curve25519.Signing.PrivateKey?
+        /// Files reserved for an upload, from their selection to the answer.
+        var uploads: Set<URL> = []
+        var requests: [URL: URLSessionDataTask] = [:]
+        /// Files that were refused, not delivered, or that a different process sends, and the time of the next try.
+        /// The files after them go in the meantime.
+        var held: [URL: Date] = [:]
+        var running = false
+        /// The time of the scheduled retry, if there is one.
+        var retryAt: Date?
+        var retryDelay: TimeInterval
+
+        var runningConfiguration: TelemetryBackendConfiguration? { running ? configuration : nil }
+    }
 
     init(
-        fileManager: FileManager = .default,
         session: URLSession = .shared,
         firstRetryDelay: TimeInterval = CollectorTelemetryBackend.firstRetryDelay,
         siblingRecordAge: TimeInterval = CollectorTelemetryBackend.siblingRecordAge,
         refusalHold: TimeInterval = TelemetryClient.aggregationInterval,
-        loadSigningKey: @escaping () throws -> Curve25519.Signing.PrivateKey = TelemetrySigningKeyStore.loadOrCreate
+        loadSigningKey: @escaping @Sendable () throws -> Curve25519.Signing.PrivateKey = { try TelemetrySigningKeyStore.loadOrCreate() }
     ) {
         self.refusalHold = refusalHold
-        self.fileManager = fileManager
         self.session = session
         self.firstRetryDelay = firstRetryDelay
-        self.retryDelay = firstRetryDelay
+        self.state = OSAllocatedUnfairLock(initialState: State(retryDelay: firstRetryDelay))
         self.siblingRecordAge = siblingRecordAge
         self.loadSigningKey = loadSigningKey
     }
 
     func start(configuration: TelemetryBackendConfiguration) -> Bool {
         guard configuration.collectorURL.scheme?.lowercased() == "https",
-              configuration.collectorURL.user == nil,
-              configuration.collectorURL.password == nil,
-              configuration.collectorURL.fragment == nil else { return false }
+            configuration.collectorURL.user == nil,
+            configuration.collectorURL.password == nil,
+            configuration.collectorURL.fragment == nil
+        else { return false }
         do {
-            try fileManager.createDirectory(
+            try FileManager.default.createDirectory(
                 at: queueURL(configuration.cacheURL),
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
             let key = try loadSigningKey()
-            lock.withLock {
-                self.configuration = configuration
-                signingKey = key
-                running = true
+            state.withLock {
+                $0.configuration = configuration
+                $0.signingKey = key
+                $0.running = true
             }
             for cache in [configuration.cacheURL] + configuration.siblingCacheURLs {
                 pruneQueue(queueURL(cache))
@@ -218,18 +208,19 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
     }
 
     func report(_ record: TelemetryRecord) {
-        guard let configuration = lock.withLock({ running ? self.configuration : nil }) else { return }
+        guard let configuration = state.withLock({ $0.runningConfiguration }) else { return }
         do {
             let batchID = UUID()
-            let stored = StoredRecord(batchID: batchID.uuidString.lowercased(),
-                                      installationID: configuration.installationID.uuidString.lowercased(),
-                                      events: [record.event])
+            let stored = StoredRecord(
+                batchID: batchID.uuidString.lowercased(),
+                installationID: configuration.installationID.uuidString.lowercased(),
+                events: [record.event])
             let data = try JSONEncoder().encode(stored)
             let file = queueURL(configuration.cacheURL)
                 .appendingPathComponent(stored.batchID)
                 .appendingPathExtension("json")
             try data.write(to: file, options: .atomic)
-            try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         } catch {
             return
         }
@@ -241,18 +232,18 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
     }
 
     func stop() {
-        lock.withLock {
-            running = false
-            configuration = nil
-            signingKey = nil
+        state.withLock {
+            $0.running = false
+            $0.configuration = nil
+            $0.signingKey = nil
         }
     }
 
     func discard() {
         stop()
-        let started = lock.withLock { () -> [URLSessionDataTask] in
-            defer { requests = [:] }
-            return Array(requests.values)
+        let started = state.withLock { state -> [URLSessionDataTask] in
+            defer { state.requests = [:] }
+            return Array(state.requests.values)
         }
         started.forEach { $0.cancel() }
     }
@@ -265,7 +256,7 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
     /// then the older records in the queues of the other processes, oldest name first.
     /// Each acceptance or refusal starts the next upload.
     private func uploadQueued() {
-        guard let configuration = lock.withLock({ running ? self.configuration : nil }) else { return }
+        guard let configuration = state.withLock({ $0.runningConfiguration }) else { return }
         let siblingCutoff = Date().addingTimeInterval(-siblingRecordAge)
         var candidates = queuedFiles(in: configuration.cacheURL)
         for cache in configuration.siblingCacheURLs {
@@ -275,16 +266,17 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
             }
         }
         // Select under the lock, so that no file that a completion held or a different flush took is taken again.
-        let reserved = lock.withLock { () -> [URL] in
-            guard running else { return [] }
-            let slots = max(0, Self.concurrentUploads - uploads.count)
+        let reserved = state.withLock { [candidates, inFlight] state -> [URL] in
+            guard state.running else { return [] }
+            let slots = max(0, Self.concurrentUploads - state.uploads.count)
             let now = Date()
-            held = held.filter { $0.value > now }
-            let chosen = Array(candidates.filter { file in
-                !uploads.contains(file) && !(held[file].map { $0 > now } ?? false)
-            }.prefix(slots))
+            state.held = state.held.filter { $0.value > now }
+            let chosen = Array(
+                candidates.filter { file in
+                    !state.uploads.contains(file) && !(state.held[file].map { $0 > now } ?? false)
+                }.prefix(slots))
             for file in chosen {
-                uploads.insert(file)
+                state.uploads.insert(file)
                 // Enter immediately, so that a shutdown flush waits for this upload.
                 inFlight.enter()
             }
@@ -297,19 +289,20 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
     /// even if this process ran all that time.
     private func queuedFiles(in cache: URL) -> [URL] {
         let cutoff = Date().addingTimeInterval(-Self.maximumRecordAge)
-        return ((try? fileManager.contentsOfDirectory(
-            at: queueURL(cache),
-            includingPropertiesForKeys: [.creationDateKey],
-            options: [.skipsHiddenFiles]
-        )) ?? []).filter { file in
-            guard file.pathExtension == "json" else { return false }
-            let created = try? file.resourceValues(forKeys: [.creationDateKey]).creationDate
-            if let created, created < cutoff {
-                try? fileManager.removeItem(at: file)
-                return false
-            }
-            return true
-        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        return
+            ((try? FileManager.default.contentsOfDirectory(
+                at: queueURL(cache),
+                includingPropertiesForKeys: [.creationDateKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []).filter { file in
+                guard file.pathExtension == "json" else { return false }
+                let created = try? file.resourceValues(forKeys: [.creationDateKey]).creationDate
+                if let created, created < cutoff {
+                    try? FileManager.default.removeItem(at: file)
+                    return false
+                }
+                return true
+            }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
     /// Each exit path releases the reservation and leaves the group one time.
@@ -317,12 +310,11 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
         // A different process can send the same queue, as the input method does for the older records of Setup.
         // It holds the file lock during its request, so the record goes one time.
         let descriptor = open(file.path, O_RDONLY | O_EXLOCK | O_NONBLOCK)
-        let finish = { [weak self] (holdUntil: Date?) in
-            guard let self else { return }
-            self.lock.withLock {
-                _ = self.uploads.remove(file)
-                self.requests[file] = nil
-                if let holdUntil { self.held[file] = holdUntil }
+        let finish: @Sendable (Date?) -> Void = { [weak self] holdUntil in
+            self?.state.withLock { state in
+                state.uploads.remove(file)
+                state.requests[file] = nil
+                if let holdUntil { state.held[file] = holdUntil }
             }
         }
         guard descriptor >= 0 else {
@@ -341,12 +333,13 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
             inFlight.leave()
             return
         }
-        guard let key = lock.withLock({ running ? signingKey : nil }),
-              let data = try? FileHandle(fileDescriptor: descriptor, closeOnDealloc: false).readToEnd(),
-              let (body, signature) = signedRequest(data, installationID: configuration.installationID, key: key) else {
-            let stopped = lock.withLock { !running }
+        guard let key = state.withLock({ $0.running ? $0.signingKey : nil }),
+            let data = try? FileHandle(fileDescriptor: descriptor, closeOnDealloc: false).readToEnd(),
+            let (body, signature) = signedRequest(data, installationID: configuration.installationID, key: key)
+        else {
+            let stopped = state.withLock { !$0.running }
             // The file cannot be read, or has a different identifier, so it can never go.
-            if !stopped { try? fileManager.removeItem(at: file) }
+            if !stopped { try? FileManager.default.removeItem(at: file) }
             close(descriptor)
             finish(nil)
             inFlight.leave()
@@ -376,13 +369,13 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
             let refused = status.map { 400..<500 ~= $0 && $0 != 429 } ?? false
             let cancelled = (error as? URLError)?.code == .cancelled
             // Remove before the lock is released, so no different process sends it again.
-            if accepted { try? self.fileManager.removeItem(at: file) }
+            if accepted { try? FileManager.default.removeItem(at: file) }
             close(descriptor)
             if accepted {
                 finish(nil)
-                self.lock.withLock {
-                    self.held[file] = nil
-                    self.retryDelay = self.firstRetryDelay
+                self.state.withLock { [firstRetryDelay = self.firstRetryDelay] in
+                    $0.held[file] = nil
+                    $0.retryDelay = firstRetryDelay
                 }
                 self.uploadQueued()
             } else if refused {
@@ -399,9 +392,9 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
         }
         // A different process can turn off sharing before this process gets the notification.
         // Check consent and the identifier when the request is registered, because `discard()` cancels registered requests.
-        let registered = lock.withLock { () -> Bool in
-            guard running, configuration.currentInstallationID() == configuration.installationID else { return false }
-            requests[file] = task
+        let registered = state.withLock { state -> Bool in
+            guard state.running, configuration.currentInstallationID() == configuration.installationID else { return false }
+            state.requests[file] = task
             return true
         }
         if registered {
@@ -414,47 +407,36 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
     }
 
     /// Signs the body now, with the current time and the batch identifier of the record.
-    /// Releases up to 0.0.37 (135) queue signed records. This signs them again in the same way,
-    /// so the collector accepts a record that waited more than a day.
-    /// Returns `nil` for a record with a different identifier.
+    /// Returns `nil` for a file that is not a record, or for a record with a different identifier.
     private func signedRequest(
         _ data: Data,
         installationID: UUID,
         key: Curve25519.Signing.PrivateKey
     ) -> (Data, String)? {
-        if let stored = try? JSONDecoder().decode(StoredRecord.self, from: data) {
-            guard stored.installationID == installationID.uuidString.lowercased(),
-                  let batchID = UUID(uuidString: stored.batchID),
-                  let batch = try? TelemetrySignedBatch(events: stored.events, installationID: installationID, key: key,
-                                                        batchID: batchID) else { return nil }
-            return (batch.body, batch.signature)
-        }
-        guard let envelope = try? JSONSerialization.jsonObject(with: data) as? [String: String],
-              let encodedBody = envelope["body"],
-              let body = Data(base64Encoded: encodedBody),
-              let signed = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-              signed["installation_id"] as? String == installationID.uuidString.lowercased(),
-              let batchID = (signed["batch_id"] as? String).flatMap(UUID.init(uuidString:)),
-              let events = signed["events"] as? [[String: String]],
-              let batch = try? TelemetrySignedBatch(events: events, installationID: installationID, key: key,
-                                                    batchID: batchID) else { return nil }
+        guard let stored = try? JSONDecoder().decode(StoredRecord.self, from: data),
+            stored.installationID == installationID.uuidString.lowercased(),
+            let batchID = UUID(uuidString: stored.batchID),
+            let batch = try? TelemetrySignedBatch(
+                events: stored.events, installationID: installationID, key: key,
+                batchID: batchID)
+        else { return nil }
         return (batch.body, batch.signature)
     }
 
     /// Schedules a retry if none is due. Returns the time of the retry.
     private func scheduleRetry() -> Date {
-        let (fireAt, delay) = lock.withLock { () -> (Date, TimeInterval?) in
-            if let retryAt { return (retryAt, nil) }
-            let delay = retryDelay
+        let (fireAt, delay) = state.withLock { state -> (Date, TimeInterval?) in
+            if let retryAt = state.retryAt { return (retryAt, nil) }
+            let delay = state.retryDelay
             let fireAt = Date().addingTimeInterval(delay)
-            retryAt = fireAt
-            retryDelay = min(retryDelay * 2, TelemetryClient.aggregationInterval)
+            state.retryAt = fireAt
+            state.retryDelay = min(state.retryDelay * 2, TelemetryClient.aggregationInterval)
             return (fireAt, delay)
         }
         if let delay {
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self else { return }
-                self.lock.withLock { self.retryAt = nil }
+                self.state.withLock { $0.retryAt = nil }
                 self.uploadQueued()
             }
         }
@@ -466,17 +448,18 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
     }
 
     private func pruneQueue(_ queue: URL) {
-        let files = (try? fileManager.contentsOfDirectory(
-            at: queue,
-            includingPropertiesForKeys: [.creationDateKey],
-            options: [.skipsHiddenFiles]
-        )) ?? []
+        let files =
+            (try? FileManager.default.contentsOfDirectory(
+                at: queue,
+                includingPropertiesForKeys: [.creationDateKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []
         let cutoff = Date().addingTimeInterval(-7 * 24 * 60 * 60)
         let sorted = files.sorted { $0.lastPathComponent < $1.lastPathComponent }
         for (index, file) in sorted.enumerated() {
             let created = try? file.resourceValues(forKeys: [.creationDateKey]).creationDate
             if index < max(0, sorted.count - 500) || (created.map { $0 < cutoff } ?? false) {
-                try? fileManager.removeItem(at: file)
+                try? FileManager.default.removeItem(at: file)
             }
         }
     }
@@ -497,13 +480,5 @@ extension TelemetryRecord {
         var event = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.value) })
         event["event"] = name.rawValue
         return event
-    }
-}
-
-private extension NSLock {
-    func withLock<T>(_ body: () throws -> T) rethrows -> T {
-        lock()
-        defer { unlock() }
-        return try body()
     }
 }
