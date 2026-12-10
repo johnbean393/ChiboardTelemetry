@@ -11,7 +11,9 @@ contributions require a separate written license from the copyright holder.
 
 ## Privacy properties
 
-- Collection is optional and off by default.
+- Sharing is on by default: Setup's privacy page starts ticked. Collection
+  begins only once the user continues past it with sharing ticked, or turns
+  sharing on in Settings, and can be turned off at any time.
 - The client exposes only typed, allowlisted events. It has no arbitrary event,
   property, log, text, or dictionary API.
 - Disabling collection stops the backend and removes the local installation ID,

@@ -35,8 +35,11 @@ public key. They do not contain an account identifier. Crash records contain
 image UUIDs and offsets only, not memory, local paths, exception text, or user
 content.
 
-Sharing is disabled unless both the host's public runtime configuration and the
-user's explicit consent are enabled. Turning sharing off removes the local
+Sharing is on by default: Setup offers it ticked, and the user can untick it
+there or turn it off at any time. The installation identifier is created only
+once the user continues past Setup's privacy page with sharing ticked, or turns
+it on in Settings; nothing is sent unless the host's public runtime
+configuration is enabled as well. Turning sharing off removes the local
 identifier, signing key, and queued reports. Production records expire within
 30 days. The daily summaries and the replay score are also kept for up to 13
 months with the installation ID, key ID, batch ID, and send and receive times
