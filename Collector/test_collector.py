@@ -240,9 +240,6 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(self.sink.rows, [])
 
     def test_model_quant_accepts_q3_and_the_other_shipped_widths_only(self):
-        # Q3_K_M (3) was added after schema 3 shipped; this collector must be
-        # live before a release reports it, or every engine summary from a Mac
-        # running it is refused whole.
         for name in ("typing-summary", "performance-summary", "config-snapshot", "replay-score"):
             for quant in ("0", "3", "4", "5", "6", "8"):
                 response = self.call(signed_request({"model_quant": quant}, event=fixture_event(name)))
@@ -359,7 +356,7 @@ class CollectorTests(unittest.TestCase):
         sink.rollup_logstore = "daily"
         sink.put_rollups([{"event": "typing_summary"}])
         self.assertEqual(sink.client.request.get_logstore(), "daily")
-        # Only the day survives: the log time is that day's UTC midnight.
+        # Only the day stays: the log time is the UTC midnight of that day.
         self.assertEqual(int(sink.client.request.get_log_items()[0].get_time()) % 86400, 0)
 
 

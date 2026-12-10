@@ -6,9 +6,8 @@ import Foundation
 // typed, a term, a key, a path, a bundle identifier, or anything derived
 // from them.
 
-/// A numeric field of a summary, named by a fixed enum.
 public protocol TelemetryMetric: RawRepresentable, CaseIterable, Hashable, Sendable where RawValue == String {
-    /// The largest value the collector accepts for the field.
+    /// The largest value that the collector accepts for the field.
     var maximum: Int64 { get }
 }
 
@@ -16,8 +15,7 @@ public extension TelemetryMetric {
     var maximum: Int64 { Int64(Int32.max) }
 }
 
-/// Counts keyed by a fixed metric enum, clamped to what the collector
-/// accepts: 0 up to the metric's maximum.
+/// Counts with a fixed metric enum as the key, clamped to the collector limit: 0 to the `maximum` of the metric.
 public struct TelemetryCounts<Metric: TelemetryMetric>: Equatable, Sendable {
     public private(set) var values: [Metric: Int64]
 
@@ -38,12 +36,11 @@ public enum TelemetryChipTier: String, CaseIterable, Sendable {
     case unknown
 }
 
-/// Which model ran, and on what class of Mac: the dimensions every engine
-/// summary carries. The model is named by the numbers in its release name
-/// ("Chiboard 1.1 1031" is 1, 1, 1031), never by a file name or a path.
+/// The model and the class of Mac. Each engine summary has these dimensions.
+/// The model name is the numbers in its release name ("Chiboard 1.1 1031" is 1, 1, 1031), never a file name or a path.
 public struct TelemetryEngineDimensions: Equatable, Sendable {
-    /// A collector must accept a value before a release sends it: it rejects a
-    /// whole record over one it does not know (Contract/schema-v3.md).
+    /// The collector must accept a value before a release sends it.
+    /// It rejects all of a record that has an unknown value (`Contract/schema-v3.md`).
     public static let quantizations: [Int] = [0, 3, 4, 5, 6, 8]
     public static let contracts: [Int] = [0, 3, 4, 5]
     public static let memoryBuckets: [Int] = [0, 8, 16, 24, 32, 48, 64, 96, 128]
@@ -51,14 +48,14 @@ public struct TelemetryEngineDimensions: Equatable, Sendable {
     public let modelMajor: Int
     public let modelMinor: Int
     public let modelRevision: Int
-    /// The quantization's bit width; 0 when the file names none of the known ones.
+    /// The bit width of the quantization. 0 when the file name has no known quantization.
     public let modelQuantization: Int
-    /// The contract the model was trained on: 3, 4, or 5 for contract v4 with v5's lookups; 0 when unknown.
+    /// The contract of the model training: 3, 4, or 5 for contract v4 with the v5 lookups. 0 when unknown.
     public let contract: Int
-    /// The M-series generation; 0 when unknown.
+    /// The M-series generation. 0 when unknown.
     public let chipGeneration: Int
     public let chipTier: TelemetryChipTier
-    /// The lower bound of the installed memory's bucket, in gigabytes.
+    /// The lower bound of the bucket of installed memory, in gigabytes.
     public let memoryGigabytes: Int
 
     public init(modelMajor: Int, modelMinor: Int, modelRevision: Int, modelQuantization: Int, contract: Int,
@@ -74,8 +71,8 @@ public struct TelemetryEngineDimensions: Equatable, Sendable {
     }
 }
 
-/// The app a line was typed in, from the model's own fixed list of app IDs.
-/// Every other app is `other`; no bundle identifier or window title is kept.
+/// The app of a line, from the fixed list of app IDs of the model.
+/// All other apps are `other`. No bundle identifier or window title is kept.
 public enum TelemetryAppID: String, CaseIterable, Sendable {
     case wechat, qq, dingtalk, feishu, wecom, telegram, slack, discord, messages, teams, whatsapp, line
     case tencentMeeting = "tencent_meeting"
@@ -124,8 +121,7 @@ public enum TelemetryAppCategory: String, CaseIterable, Sendable {
     public var fieldName: String { Self.fieldPrefix + rawValue }
 }
 
-/// One numeric field of a day's typing summary: counts of lines, keys, and
-/// corrections, in fixed buckets.
+/// One numeric field of the daily typing summary: counts of lines, keys and corrections, in fixed buckets.
 public enum TelemetryTypingMetric: String, TelemetryMetric {
     // Lines, and why each ended.
     case lines
@@ -139,7 +135,7 @@ public enum TelemetryTypingMetric: String, TelemetryMetric {
     case commitClient = "commit_client"
     case commitEngine = "commit_engine"
     case commitOther = "commit_other"
-    // What was committed, by character class, and the keys behind it.
+    // The committed text, by character class, and its keys.
     case charsHan = "chars_han"
     case charsLatin = "chars_latin"
     case charsDigit = "chars_digit"
@@ -174,10 +170,10 @@ public enum TelemetryTypingMetric: String, TelemetryMetric {
     case candidateMs250To600 = "candidate_ms_250_600"
     case candidateMs600To1200 = "candidate_ms_600_1200"
     case candidateMs1200Plus = "candidate_ms_1200_plus"
-    // Converted text the model changed again while the line was typed.
+    // Converted text that the model changed again during the line.
     case revisedConversions = "revised_conversions"
     case revisedChars = "revised_chars"
-    // Each correction, classified on the Mac into a fixed kind.
+    // Each correction, as a fixed kind that the Mac sets.
     case fixDe = "fix_de"
     case fixTa = "fix_ta"
     case fixSingleChar = "fix_single_char"
@@ -185,7 +181,7 @@ public enum TelemetryTypingMetric: String, TelemetryMetric {
     case fixWordUnknown = "fix_word_unknown"
     case fixLengthChanged = "fix_length_changed"
     case fixOther = "fix_other"
-    // How committed words were keyed.
+    // How the user typed the committed words.
     case wordsFullPinyin = "words_full_pinyin"
     case wordsInitials = "words_initials"
     case wordsMixed = "words_mixed"
@@ -200,7 +196,7 @@ public enum TelemetryTypingMetric: String, TelemetryMetric {
     case keyGap400To700 = "key_gap_400_700"
     case keyGap700To1500 = "key_gap_700_1500"
     case keyGap1500Plus = "key_gap_1500_plus"
-    // How much text before the line the app let Chiboard read, per line.
+    // How much text before the line the app let Chiboard read, for each line.
     case linesContextNone = "lines_context_none"
     case contextChars0 = "context_chars_0"
     case contextChars1To100 = "context_chars_1_100"
@@ -210,7 +206,7 @@ public enum TelemetryTypingMetric: String, TelemetryMetric {
     case pastesEngine = "pastes_engine"
     case pastesClient = "pastes_client"
     case pastesClientFailed = "pastes_client_failed"
-    // Chiboard 1.2: lookups, confirmed spans, the rejected mark, restores.
+    // Lookups, confirmed spans, the rejected mark and restores.
     case lookupCalls = "lookup_calls"
     case lookupCallsRefused = "lookup_calls_refused"
     case lookupAnswersEmpty = "lookup_answers_empty"
@@ -225,8 +221,8 @@ public enum TelemetryTypingMetric: String, TelemetryMetric {
     case switchedToOther = "switched_to_other"
 }
 
-/// One numeric field of a day's performance summary: conversion outcomes
-/// and timings in fixed buckets, and how often the engine stalled.
+/// One numeric field of the daily performance summary: conversion results and times in fixed buckets,
+/// and the number of engine stalls.
 public enum TelemetryPerformanceMetric: String, TelemetryMetric {
     case convApplied = "conv_applied"
     case convStale = "conv_stale"
@@ -242,7 +238,7 @@ public enum TelemetryPerformanceMetric: String, TelemetryMetric {
     case convFailInvalidCompletion = "conv_fail_invalid_completion"
     case convFailNotLoaded = "conv_fail_not_loaded"
     case convFailOther = "conv_fail_other"
-    // From an edit to the line showing its conversion, in milliseconds.
+    // From an edit until the line shows its conversion, in milliseconds.
     case e2eUnder100 = "e2e_lt100"
     case e2e100To200 = "e2e_100_200"
     case e2e200To350 = "e2e_200_350"
@@ -260,9 +256,8 @@ public enum TelemetryPerformanceMetric: String, TelemetryMetric {
     case gen1000To2000 = "gen_1000_2000"
     case gen2000To5000 = "gen_2000_5000"
     case gen5000Plus = "gen_5000_plus"
-    // From the first edit the line had not shown to the line showing its
-    // conversion: `e2e` starts at the last edit, so this also counts the
-    // conversions that typing cancelled on the way.
+    // From the first edit that the line did not show until the line shows its conversion.
+    // `e2e` starts at the last edit, so this also counts the conversions that typing cancelled.
     case waitingUnder100 = "waiting_lt100"
     case waiting100To200 = "waiting_100_200"
     case waiting200To350 = "waiting_200_350"
@@ -271,24 +266,21 @@ public enum TelemetryPerformanceMetric: String, TelemetryMetric {
     case waiting1000To2000 = "waiting_1000_2000"
     case waiting2000To5000 = "waiting_2000_5000"
     case waiting5000Plus = "waiting_5000_plus"
-    // Model calls typing cancelled before a conversion showed, per
-    // conversion shown.
+    // Model calls that typing cancelled before a conversion showed, for each shown conversion.
     case superseded0 = "superseded_0"
     case superseded1 = "superseded_1"
     case superseded2 = "superseded_2"
     case superseded3To5 = "superseded_3_5"
     case superseded6To10 = "superseded_6_10"
     case superseded11Plus = "superseded_11_plus"
-    // How long a model call waited for the model's earlier work, in
-    // milliseconds.
+    // How long a model call waited for earlier work of the model, in milliseconds.
     case modelQueueUnder5 = "model_queue_lt5"
     case modelQueue5To20 = "model_queue_5_20"
     case modelQueue20To100 = "model_queue_20_100"
     case modelQueue100To300 = "model_queue_100_300"
     case modelQueue300To1000 = "model_queue_300_1000"
     case modelQueue1000Plus = "model_queue_1000_plus"
-    // From the last edit to the app showing the conversion: keystroke to
-    // screen.
+    // From the last edit until the app shows the conversion: keystroke to screen.
     case screenUnder100 = "screen_lt100"
     case screen100To200 = "screen_100_200"
     case screen200To350 = "screen_200_350"
@@ -297,8 +289,7 @@ public enum TelemetryPerformanceMetric: String, TelemetryMetric {
     case screen1000To2000 = "screen_1000_2000"
     case screen2000To5000 = "screen_2000_5000"
     case screen5000Plus = "screen_5000_plus"
-    // How long the app took to show a conversion sent to it, in
-    // milliseconds.
+    // How long the app took to show a conversion, in milliseconds.
     case applyUnder5 = "apply_lt5"
     case apply5To16 = "apply_5_16"
     case apply16To50 = "apply_16_50"
@@ -339,8 +330,8 @@ public enum TelemetryPerformanceMetric: String, TelemetryMetric {
     case watchdogRestarts = "watchdog_restarts"
 }
 
-/// One field of a day's settings snapshot, as last measured that day:
-/// switches as 0 or 1, and measurements of the Mac in whole numbers.
+/// One field of the daily settings snapshot, from the last measurement of the day.
+/// Switches are 0 or 1, and measurements of the Mac are whole numbers.
 public enum TelemetryConfigMetric: String, TelemetryMetric {
     case settingConversionDelayMs = "setting_conversion_delay_ms"
     case settingTraditional = "setting_traditional"
@@ -356,7 +347,7 @@ public enum TelemetryConfigMetric: String, TelemetryMetric {
     case settingFuzzyAnAng = "setting_fuzzy_an_ang"
     case settingFuzzyEnEng = "setting_fuzzy_en_eng"
     case settingFuzzyInIng = "setting_fuzzy_in_ing"
-    /// Whether a job is chosen for the typing profile: never which one.
+    /// Whether the typing profile has a job. Never which job.
     case settingProfileJob = "setting_profile_job"
     case screenRecordingGranted = "screen_recording_granted"
     case memoryPolicyFull = "memory_policy_full"
@@ -365,7 +356,7 @@ public enum TelemetryConfigMetric: String, TelemetryMetric {
     case profilePrefillTps = "profile_prefill_tps"
     case profileDecodeTps = "profile_decode_tps"
     case profileCandidateMs = "profile_candidate_ms"
-    /// The lower bound of the personal pool's entry-count bucket.
+    /// The lower bound of the bucket of personal pool entries.
     case poolEntriesBucket = "pool_entries_bucket"
     /// The lower bound of the bucket of days since reports were turned on.
     case installAgeDaysBucket = "install_age_days_bucket"
@@ -384,7 +375,7 @@ public enum TelemetryConfigMetric: String, TelemetryMetric {
         }
     }
 
-    /// The buckets a value must be one of, for the bucketed fields.
+    /// For a bucketed field, the value must be one of these buckets.
     public var buckets: [Int64]? {
         switch self {
         case .poolEntriesBucket: Self.poolEntryBuckets
@@ -394,28 +385,28 @@ public enum TelemetryConfigMetric: String, TelemetryMetric {
     }
 }
 
-/// The region set in System Settings, as one of a few fixed cases. It is a
-/// setting, not a location: nothing is derived from the network address.
+/// The region in System Settings, as one of a few fixed cases.
+/// It is a setting, not a location. Nothing comes from the network address.
 public enum TelemetryRegion: String, CaseIterable, Sendable {
     case cn, hk, mo, tw, sg, other
 }
 
-/// One field of a replay score: how the loaded model converts lines the
-/// user typed before, replayed on the Mac. Only the counts leave it.
+/// One field of a replay score: how the loaded model converts earlier lines of the user, replayed on the Mac.
+/// Only the counts leave the Mac.
 public enum TelemetryReplayMetric: String, TelemetryMetric {
-    /// How lines are replayed and scored; raised when either changes.
+    /// The version of the replay and score method. Increase it when either changes.
     case replayProtocol = "replay_protocol"
     case replayLines = "replay_lines"
     case replayExact = "replay_exact"
     case replayChars = "replay_chars"
     case replayCharErrors = "replay_char_errors"
-    /// The lines among them the user had corrected when typing them.
+    /// The lines that the user corrected when they typed them.
     case replayCorrectedLines = "replay_corrected_lines"
     case replayCorrectedExact = "replay_corrected_exact"
     case replayCorrectedChars = "replay_corrected_chars"
     case replayCorrectedCharErrors = "replay_corrected_char_errors"
     case replayOneCharOff = "replay_one_char_off"
-    /// The lines among them typed while another model was running.
+    /// The lines that the user typed while a different model ran.
     case replayOtherModelLines = "replay_other_model_lines"
     case replayTimeouts = "replay_timeouts"
     case replayMsPerLine = "replay_ms_per_line"
@@ -451,8 +442,7 @@ public enum TelemetryDownloadError: String, CaseIterable, Sendable {
     case other
 }
 
-/// A day of typing: its counts, the lines typed in each app, and the lines
-/// corrected in each kind of app.
+/// A day of typing: its counts, the lines in each app, and the corrected lines in each kind of app.
 public struct TelemetryTypingSummary: Equatable, Sendable {
     public let counts: TelemetryCounts<TelemetryTypingMetric>
     public private(set) var appLines: [TelemetryAppID: Int64]
@@ -466,7 +456,6 @@ public struct TelemetryTypingSummary: Equatable, Sendable {
     }
 }
 
-/// A day's settings snapshot.
 public struct TelemetryConfigSnapshot: Equatable, Sendable {
     public let region: TelemetryRegion
     public let values: TelemetryCounts<TelemetryConfigMetric>

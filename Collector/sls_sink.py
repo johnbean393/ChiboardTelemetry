@@ -18,8 +18,8 @@ class TemporaryCredentials:
 
     @classmethod
     def from_context(cls, context: Any) -> "TemporaryCredentials":
-        # Python 3.12 injects assumed-role credentials as environment variables;
-        # older runtimes expose the same temporary values on context.credentials.
+        # Python 3.12 gives assumed-role credentials as environment variables.
+        # Older runtimes give the same temporary values on context.credentials.
         environment_values = (
             os.environ.get("ALIBABA_CLOUD_ACCESS_KEY_ID"),
             os.environ.get("ALIBABA_CLOUD_ACCESS_KEY_SECRET"),
@@ -51,8 +51,8 @@ class SLSSink:
         endpoint = os.environ.get("CHIBOARD_SLS_ENDPOINT", "cn-hongkong-intranet.log.aliyuncs.com")
         self.project = os.environ["CHIBOARD_SLS_PROJECT"]
         self.logstore = os.environ.get("CHIBOARD_SLS_LOGSTORE", "events")
-        # Daily summaries without their installation, kept longer than the
-        # records. Unset, none are stored.
+        # Daily summaries without their installation, kept longer than the records.
+        # If it is not set, the sink stores no rollup.
         self.rollup_logstore = os.environ.get("CHIBOARD_SLS_ROLLUP_LOGSTORE", "")
         self.credential_key = (credentials.access_key_id, credentials.security_token)
         self.client = LogClient(
@@ -66,8 +66,7 @@ class SLSSink:
         self._put(self.logstore, rows, int(time.time()))
 
     def put_rollups(self, rows: Iterable[dict[str, str]]) -> None:
-        # A rollup outlives the records, so its log time, like its
-        # received_day, is only the UTC day it arrived.
+        # A rollup stays longer than the records, so its log time is only the UTC day of arrival, as received_day is.
         if getattr(self, "rollup_logstore", ""):
             self._put(self.rollup_logstore, rows, int(time.time()) // 86400 * 86400)
 
@@ -80,7 +79,7 @@ class SLSSink:
             for row in rows
         ]
         if items:
-            # Set a fixed source so the SDK never substitutes an IP-like value.
+            # Set a fixed source, so the SDK never puts a value like an IP address there.
             self.client.put_logs(
                 PutLogsRequest(
                     project=self.project,

@@ -119,8 +119,8 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
         timer?.cancel()
     }
 
-    /// Returns immediately. SDK initialization and all disk/network work run on
-    /// the utility queue, never on an input or UI event path.
+    /// Returns immediately. All backend, disk and network work runs on the utility queue,
+    /// never on an input or UI event path.
     public func start(role: TelemetryProcessRole) {
         queue.async { [weak self] in
             guard let self else { return }
@@ -188,13 +188,12 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
         queue.async { [weak self] in self?.flushLocked() }
     }
 
-    /// Sends what is left and stops. Uploads already under way, the last
-    /// ones included, have until shortly before `timeout` to finish.
+    /// Uploads that started, and the last uploads, have until shortly before `timeout` to finish.
     @discardableResult
     public func stop(timeout: TimeInterval) -> Bool {
         let semaphore = DispatchSemaphore(value: 0)
         let deadline = DispatchTime.now() + max(0, timeout)
-        // Stopping takes a moment after the wait; it should be done within the timeout.
+        // The stop takes a short time after the wait, and it must also finish in the timeout.
         let uploadDeadline = DispatchTime.now() + max(0, timeout - 0.05)
         queue.async { [weak self] in
             self?.flushLocked()
@@ -214,9 +213,8 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
             TelemetrySigningKeyStore.delete()
             return
         }
-        // Sharing turned off and on again before this process heard: the
-        // backend still holds the earlier identifier, under which nothing may
-        // go any more. A new one takes its place.
+        // Sharing went off and on again before this process got the notification.
+        // The backend has the earlier identifier, and nothing can go with it, so a new backend replaces it.
         if backend != nil, backendInstallationID != consentStore.currentInstallationID {
             stopBackendLocked(discarding: true)
         }
@@ -235,8 +233,6 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
         )
         let candidate = backendFactory()
         let consentStore = consentStore
-        // The input method runs all day: it also sends what Setup and
-        // Shortcuts, which may not open again for days, left queued.
         let siblings = role == .inputMethod
             ? TelemetryProcessRole.allCases.filter { $0 != role }.map(consentStore.cacheURL(for:))
             : []
@@ -291,17 +287,16 @@ public final class TelemetryClient: TelemetryReporting, @unchecked Sendable {
         windowStartedAt = endedAt
     }
 
-    /// Queues the record and starts sending it at once. A process may not
-    /// live until the next regular flush: Setup is open for minutes and ends
-    /// with a logout or a quit, so its milestones would otherwise wait in its
-    /// queue for the next time it is opened, and expire there.
+    /// Queues the record and starts to send it immediately, because a process can end before the next regular flush.
+    /// Setup is open for minutes and ends with a logout or a quit.
+    /// Its milestones would wait in its queue until the next time it opens, and expire there.
     private func reportLocked(_ event: TelemetryUploadEvent) {
         guard let backend, let context else { return }
         backend.report(TelemetryRecordFactory.make(event: event, context: context))
         backend.flush()
     }
 
-    /// Without consent, nothing more is sent: not even what was queued.
+    /// With `discarding`, the queued records also do not go.
     private func stopBackendLocked(discarding: Bool = false) {
         timer?.cancel()
         timer = nil

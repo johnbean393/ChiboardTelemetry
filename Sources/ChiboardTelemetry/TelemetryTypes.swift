@@ -37,8 +37,8 @@ public enum TelemetryModelBackend: String, Codable, CaseIterable, Sendable {
     case none
 }
 
-/// Stable, allowlisted failure categories. Native error codes are deliberately
-/// not accepted by the telemetry API because they are not a durable contract.
+/// Stable failure categories in an allowlist.
+/// The telemetry API does not accept native error codes, because they are not a durable contract.
 public enum TelemetryModelLoadErrorCode: Int, Codable, CaseIterable, Sendable {
     case none = 0
     case modelMissing = 1
@@ -59,8 +59,8 @@ public enum TelemetrySetupMilestone: String, Codable, CaseIterable, Sendable {
     case screenRecordingComplete = "screen_recording_complete"
     case documentsComplete = "documents_complete"
 
-    /// The privacy notice a user must have accepted for the milestone to be
-    /// sent: the pages schema 3 added are reported under its notice only.
+    /// The privacy notice that the user must accept before the milestone goes.
+    /// The schema 3 pages go only under the schema 3 notice.
     var noticeVersion: Int {
         switch self {
         case .screenRecordingComplete, .documentsComplete: 2
@@ -135,10 +135,8 @@ public struct TelemetryUsageSummary: Equatable, Sendable {
     }
 }
 
-/// One numeric field of the daily special-term summary. Each describes the
-/// user's special-term store or its activity as a count, a bucket count, or
-/// a bucket's lower bound; none carries a term, key, example, or anything
-/// derived from their text.
+/// One numeric field of the daily special-term summary: a count, a bucket count, or the lower bound of a bucket.
+/// No field contains a term, key or example, or data from their text.
 public enum TelemetryTermMetric: String, CaseIterable, Sendable {
     case termsManualChinese = "terms_manual_chinese"
     case termsManualEnglish = "terms_manual_english"
@@ -204,9 +202,9 @@ public enum TelemetryTermMetric: String, CaseIterable, Sendable {
     case snapshotChanges = "snapshot_changes"
 }
 
-/// One local day of special-term statistics: counts only. Values are
-/// clamped to what the collector accepts: 0...Int32.max, at most the
-/// snapshot's 64 entries, and a token bucket's lower bound.
+/// One local day of special-term statistics, as counts only.
+/// The values are clamped to the collector limits: 0...Int32.max, a maximum of 64 snapshot entries,
+/// and the lower bound of a token bucket.
 public struct TelemetryTermSummary: Equatable, Sendable {
     public static let snapshotCapacity: Int64 = 64
     public static let snapshotTokenBuckets: [Int64] = [0, 1, 256, 512, 1024, 2048, 4096, 8192]
@@ -227,7 +225,7 @@ public struct TelemetryTermSummary: Equatable, Sendable {
     }
 }
 
-/// The only recordable events. There is intentionally no arbitrary event,
+/// The only events that can be recorded. There is intentionally no arbitrary event,
 /// property, dictionary, log, snapshot, or manual crash case.
 public enum TelemetryEvent: Equatable, Sendable {
     case usage(TelemetryUsageCounter, count: Int64 = 1)
@@ -240,8 +238,7 @@ public enum TelemetryEvent: Equatable, Sendable {
     case setupMilestone(TelemetrySetupMilestone, result: TelemetrySetupResult)
     /// A finished local day's special-term statistics, sent as one record.
     case termSummary(TelemetryTermSummary)
-    // Schema 3, sent only once the user has accepted the notice that
-    // describes them.
+    // Schema 3. They go only after the user accepts the notice that describes them.
     /// A finished local day's typing counts.
     case typingSummary(TelemetryEngineDimensions, TelemetryTypingSummary)
     /// A finished local day's conversion outcomes, timings, and stalls.
@@ -258,10 +255,7 @@ public enum TelemetryEvent: Equatable, Sendable {
         background: Bool
     )
 
-    /// The privacy notice the user must have accepted for the event to be
-    /// recorded. Someone who opted in under an earlier notice keeps sending
-    /// what that notice described, and nothing more, until they accept the
-    /// current one.
+    /// The privacy notice that the user must accept before the event is recorded.
     public var noticeVersion: Int {
         switch self {
         case .usage, .modelLoadResult, .termSummary: 1

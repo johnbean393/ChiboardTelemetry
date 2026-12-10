@@ -3,9 +3,8 @@ import Foundation
 import XCTest
 @testable import ChiboardTelemetry
 
-/// The collector transport against a stubbed collector: no request leaves
-/// the Mac, and the signing key is made for the test, not kept in the
-/// Keychain.
+/// Tests the collector transport with a stub collector. No request leaves the Mac.
+/// The test makes the signing key, and the Keychain does not keep it.
 final class TelemetryUploadTests: XCTestCase {
     private var root: URL!
     private let installationID = UUID()
@@ -34,8 +33,7 @@ final class TelemetryUploadTests: XCTestCase {
         backend.stop()
     }
 
-    /// The wait is bounded: a collector that does not answer cannot hold up
-    /// the process's exit for longer than it was given.
+    /// A collector that does not answer cannot delay the exit of the process for longer than the timeout.
     func testTheWaitForUploadsIsBounded() throws {
         StubCollector.respond = { _ in .status(202) }
         StubCollector.delay = 2
@@ -49,9 +47,8 @@ final class TelemetryUploadTests: XCTestCase {
         backend.discard()
     }
 
-    /// Records the collector refuses, such as ones with a value it does not
-    /// know yet, stay queued for a later flush without holding up the rest,
-    /// whatever order their files sort in.
+    /// Refused records stay in the queue for a later flush and do not delay the other records.
+    /// The sort order of their files has no effect.
     func testRefusedRecordsDoNotHoldUpTheQueue() throws {
         StubCollector.respond = { event in
             event["milestone"] == TelemetrySetupMilestone.modelReady.rawValue ? .status(400) : .status(202)
@@ -72,7 +69,7 @@ final class TelemetryUploadTests: XCTestCase {
         XCTAssertEqual(StubCollector.received.count, 7, "nor at a flush before its hold ends")
         XCTAssertEqual(queued(), 5)
 
-        // Once the hold ends, a flush tries them again; a collector that now accepts them takes them.
+        // When the hold ends, a flush tries them again, and a collector that accepts them takes them.
         Thread.sleep(forTimeInterval: 0.6)
         StubCollector.respond = { _ in .status(202) }
         backend.flush()
@@ -82,8 +79,8 @@ final class TelemetryUploadTests: XCTestCase {
         backend.stop()
     }
 
-    /// Without a network, as at login before Wi-Fi joins, the queue is tried
-    /// again shortly, without waiting for the regular half-hourly flush.
+    /// Without a network, as at login before Wi-Fi connects, the queue tries again soon.
+    /// It does not wait for the regular flush, which occurs each half hour.
     func testAnUnreachableCollectorIsTriedAgainSoon() throws {
         var failures = 1
         StubCollector.respond = { _ in
@@ -102,8 +99,7 @@ final class TelemetryUploadTests: XCTestCase {
         backend.stop()
     }
 
-    /// A flush while a record is on its way leaves it alone: it used to
-    /// delete the record's file, which lost it when that upload then failed.
+    /// If the upload fails after the flush, the record must stay in the queue.
     func testAFlushDuringAnUploadKeepsTheRecord() throws {
         StubCollector.respond = { _ in .failure(URLError(.networkConnectionLost)) }
         StubCollector.delay = 0.3
@@ -134,8 +130,6 @@ final class TelemetryUploadTests: XCTestCase {
         backend.stop()
     }
 
-    /// A record is signed when it is sent, so one that waited in the queue
-    /// longer than the collector's day of clock leeway is still accepted.
     func testARecordIsSignedWhenSentNotWhenQueued() throws {
         StubCollector.respond = { _ in .status(503) }
         let backend = try makeBackend(firstRetryDelay: 1.2)
@@ -149,7 +143,7 @@ final class TelemetryUploadTests: XCTestCase {
         XCTAssertFalse(stored.contains("signature"), "the queue keeps the record unsigned")
         XCTAssertFalse(stored.contains("public_key"))
 
-        // The retry, a second or more later, signs it again.
+        // The retry, one second or more later, signs it again.
         StubCollector.respond = { _ in .status(202) }
         waitUntil { self.queued() == 0 }
         let envelopes = StubCollector.envelopes
@@ -161,7 +155,7 @@ final class TelemetryUploadTests: XCTestCase {
         backend.stop()
     }
 
-    /// A record an earlier build queued signed still goes as it was.
+    /// A record that release 0.0.37 (135) signed and queued still goes.
     func testARecordQueuedSignedByAnEarlierBuildIsSent() throws {
         StubCollector.respond = { _ in .status(202) }
         let queue = root.appendingPathComponent("input_method/Queue", isDirectory: true)
@@ -175,7 +169,7 @@ final class TelemetryUploadTests: XCTestCase {
         let backend = try makeBackend()
         waitUntil { self.queued() == 0 }
         XCTAssertEqual(StubCollector.received.first?["milestone"], "tutorial_complete")
-        // Signed again with this moment's time, so a record older than the collector's day still goes.
+        // Signed again with the current time, so a record older than one day still goes.
         let envelope = try XCTUnwrap(StubCollector.envelopes.first)
         XCTAssertEqual(envelope["batch_id"] as? String, batch.batchID.uuidString.lowercased())
         let sentAt = try XCTUnwrap(envelope["sent_at"] as? Int)
@@ -183,7 +177,6 @@ final class TelemetryUploadTests: XCTestCase {
         backend.stop()
     }
 
-    /// A record an earlier build queued under another identifier is not sent.
     func testALegacyRecordUnderAnotherIdentifierIsDropped() throws {
         let queue = root.appendingPathComponent("input_method/Queue", isDirectory: true)
         try FileManager.default.createDirectory(at: queue, withIntermediateDirectories: true)
@@ -198,8 +191,6 @@ final class TelemetryUploadTests: XCTestCase {
         backend.stop()
     }
 
-    /// A record queued while sharing had another identifier, left over from
-    /// before an opt-out, is never sent under the next opt-in's.
     func testARecordQueuedUnderAnotherIdentifierIsDropped() throws {
         StubCollector.respond = { _ in .status(202) }
         let queue = root.appendingPathComponent("input_method/Queue", isDirectory: true)
@@ -215,8 +206,7 @@ final class TelemetryUploadTests: XCTestCase {
         backend.stop()
     }
 
-    /// A record older than a week is deleted, not sent, even by a process
-    /// that has run all that time.
+    /// Even a process that ran all week deletes the record.
     func testARecordOlderThanAWeekIsNotSent() throws {
         StubCollector.respond = { _ in .status(202) }
         let backend = try makeBackend()
@@ -232,8 +222,6 @@ final class TelemetryUploadTests: XCTestCase {
         backend.stop()
     }
 
-    /// A record another process is sending, which holds its file's lock, is
-    /// left to it.
     func testARecordAnotherProcessIsSendingIsLeftToIt() throws {
         StubCollector.respond = { _ in .status(202) }
         let backend = try makeBackend(firstRetryDelay: 0.3)
@@ -253,8 +241,7 @@ final class TelemetryUploadTests: XCTestCase {
         backend.stop()
     }
 
-    /// Sharing turned off in another process stops uploads before this one
-    /// hears of it.
+    /// Sharing turned off in a different process stops uploads before this process gets the notification.
     func testNothingIsSentOnceSharingIsOff() throws {
         StubCollector.respond = { _ in .status(202) }
         var sharing = true
@@ -269,8 +256,8 @@ final class TelemetryUploadTests: XCTestCase {
         backend.stop()
     }
 
-    /// The input method sends what Setup left in its queue once it is a few
-    /// minutes old; Setup, while it is open, sends its own recent records.
+    /// The input method sends the records in the Setup queue when they are a few minutes old.
+    /// While Setup is open, it sends its own recent records.
     func testTheInputMethodSendsSetupsOlderRecords() throws {
         StubCollector.respond = { _ in .status(202) }
         try queueInSetup(.tutorialComplete)
@@ -287,8 +274,7 @@ final class TelemetryUploadTests: XCTestCase {
         later.stop()
     }
 
-    /// A rate-limited record waits for the retry, even while others are
-    /// accepted around it.
+    /// A rate-limited record waits for the retry, even while the collector accepts other records.
     func testARateLimitedRecordWaitsForTheRetry() throws {
         StubCollector.respond = { event in
             event["milestone"] == TelemetrySetupMilestone.modelReady.rawValue ? .status(429) : .status(202)
@@ -299,7 +285,7 @@ final class TelemetryUploadTests: XCTestCase {
         backend.flush()
         waitUntil { self.queued() == 1 }
         backend.waitForUploads(until: .now() + 5)
-        // A new record goes at once; the rate-limited one still waits for its retry.
+        // A new record goes immediately. The rate-limited record still waits for its retry.
         backend.report(record(.documentsComplete))
         backend.flush()
         waitUntil { self.queued() == 1 }
@@ -354,7 +340,7 @@ final class TelemetryUploadTests: XCTestCase {
             .filter { $0.hasSuffix(".json") }.count
     }
 
-    /// Writes a record into Setup's queue, as Setup's own backend would.
+    /// Writes a record into the Setup queue, as the backend of Setup does.
     private func queueInSetup(_ milestone: TelemetrySetupMilestone) throws {
         let queue = root.appendingPathComponent("setup").appendingPathComponent("Queue", isDirectory: true)
         try FileManager.default.createDirectory(at: queue, withIntermediateDirectories: true)
@@ -373,7 +359,7 @@ final class TelemetryUploadTests: XCTestCase {
     }
 }
 
-/// A collector stand-in: answers each signed batch by its one event.
+/// A stub collector. It answers each signed batch from its one event.
 private final class StubCollector: URLProtocol {
     enum Response {
         case status(Int)
@@ -421,7 +407,7 @@ private final class StubCollector: URLProtocol {
             return (Self._respond(event), Self._delay)
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [self] in
-            // A cancelled request answers nothing, even after its test ended.
+            // A cancelled request gives no answer, even after its test ended.
             guard stateLock.withLock({ !stopped }) else { return }
             switch response {
             case let .status(code):

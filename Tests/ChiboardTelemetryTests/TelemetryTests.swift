@@ -88,8 +88,8 @@ final class TelemetryTests: XCTestCase {
         secondClient.start(role: .shortcuts)
         wait(for: [started], timeout: 2)
 
-        // This represents a third process changing the shared preference.
-        // Both live clients must react to the distributed notification.
+        // This is a third process that changes the shared preference.
+        // The two live clients must react to the distributed notification.
         fixture.store.setState(.disabled)
         wait(for: [stopped], timeout: 2)
         XCTAssertTrue(firstClient.stop(timeout: 1))
@@ -166,7 +166,7 @@ final class TelemetryTests: XCTestCase {
         client.setConsent(.disabled)
         XCTAssertTrue(client.stop(timeout: 1))
 
-        // Withdrawing consent sends nothing more, not even the queue.
+        // After the user withdraws consent, nothing more goes, not even the queue.
         XCTAssertEqual(backend.discardCount, 1)
         XCTAssertEqual(backend.stopCount, 0)
         XCTAssertEqual(backend.flushCount, 0)
@@ -191,9 +191,8 @@ final class TelemetryTests: XCTestCase {
         XCTAssertTrue(client.stop(timeout: 1))
     }
 
-    /// A short-lived process, such as Setup, sends a record when it is made,
-    /// not at the next regular flush half an hour later, which it may not
-    /// live to see.
+    /// A short-lived process, such as Setup, sends a record immediately.
+    /// The next regular flush is half an hour later, and the process can end before it.
     func testDiscreteEventsAreSentAtOnce() throws {
         let fixture = try makeFixture()
         defer { fixture.cleanUp() }
@@ -212,8 +211,6 @@ final class TelemetryTests: XCTestCase {
         XCTAssertTrue(client.stop(timeout: 1))
     }
 
-    /// Shutdown sends what is left and gives the uploads under way until
-    /// just before its timeout to finish, then stops.
     func testShutdownWaitsForUploadsWithinItsTimeout() throws {
         let fixture = try makeFixture()
         defer { fixture.cleanUp() }
@@ -229,8 +226,7 @@ final class TelemetryTests: XCTestCase {
         XCTAssertLessThan(backend.uploadDeadlines[0], latest)
     }
 
-    /// Sharing turned off and on again before this process heard of it: the
-    /// backend made under the earlier identifier gives way to a new one.
+    /// Sharing went off and on again before this process got the notification.
     func testANewIdentifierReplacesTheBackend() throws {
         let fixture = try makeFixture()
         defer { fixture.cleanUp() }
@@ -242,7 +238,7 @@ final class TelemetryTests: XCTestCase {
         let client = makeEnabledClient(store: fixture.store, backend: backend)
         client.start(role: .inputMethod)
         wait(for: [started], timeout: 1)
-        // Another process turned sharing off and on, which made a new identifier; this one has not heard yet.
+        // A different process turned sharing off and on, which made a new identifier. This process has no notification yet.
         let second = UUID()
         fixture.defaults.set(second.uuidString.lowercased(), forKey: "telemetryInstallationID")
         client.start(role: .inputMethod)
@@ -389,7 +385,7 @@ final class TelemetryTests: XCTestCase {
 
     func testSchema3EventSnapshots() throws {
         for (name, record) in Self.summaryRecords {
-            // After changing a schema 3 event on purpose, this rewrites its golden payload for review.
+            // After an intentional change to a schema 3 event, set this to write its golden payload again for review.
             if ProcessInfo.processInfo.environment["CHIBOARD_TELEMETRY_WRITE_FIXTURES"] == "1" {
                 try Data((record.canonicalJSON + "\n").utf8).write(to: fixtureURL(named: name))
             }
@@ -436,7 +432,7 @@ final class TelemetryTests: XCTestCase {
         XCTAssertEqual(dimensions.modelMinor, 99)
         XCTAssertEqual(dimensions.modelQuantization, 0)
         XCTAssertEqual(dimensions.contract, 0)
-        // Q3_K_M, the quantization for Macs with the least memory bandwidth, keeps its number.
+        // Q3_K_M, the quantization for Macs with the lowest memory bandwidth, keeps its number.
         for bits in [3, 4, 5, 6, 8] {
             XCTAssertEqual(TelemetryEngineDimensions(
                 modelMajor: 1, modelMinor: 2, modelRevision: 0, modelQuantization: bits, contract: 5,
@@ -469,8 +465,7 @@ final class TelemetryTests: XCTestCase {
         XCTAssertEqual(record.fields.first { $0.key == .seconds }?.value, "604800")
     }
 
-    /// Someone who opted in under the first notice keeps sending what it
-    /// described, and none of schema 3, until they accept the current one.
+    /// A user who opted in under the first notice sends no schema 3 events until they accept the current notice.
     func testSchema3IsSentOnlyUnderTheNoticeThatDescribesIt() throws {
         let fixture = try makeFixture()
         defer { fixture.cleanUp() }
@@ -791,8 +786,7 @@ private final class RecordingTelemetryBackend: TelemetryBackend {
 }
 
 extension TelemetryRecord {
-    /// The record as the contract fixtures spell it: its fields and its
-    /// event name, with sorted keys.
+    /// The record as the contract fixtures write it: its fields and its event name, with sorted keys.
     var canonicalJSON: String {
         var object = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.value) })
         object["event"] = name.rawValue

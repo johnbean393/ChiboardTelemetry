@@ -9,13 +9,12 @@ struct TelemetryBackendConfiguration {
     let release: String
     let environment: TelemetryEnvironment
     let cacheURL: URL
-    /// Other processes' caches whose older records this one also sends: the
-    /// input method, which runs all day, sends what Setup and Shortcuts,
-    /// which may not open again for days, left in their queues.
+    /// The caches of other processes. This process also sends their older records.
+    /// The input method runs all day, so it sends what Setup and Shortcuts left in their queues.
+    /// Setup and Shortcuts can stay closed for days.
     var siblingCacheURLs: [URL] = []
-    /// The installation's identifier while sharing is on, read as each
-    /// upload starts: sharing turned off in another process stops it even
-    /// before this one hears.
+    /// The installation identifier while sharing is on. Each upload reads it when it starts.
+    /// Thus sharing turned off in a different process stops the upload before this process gets the notification.
     var currentInstallationID: () -> UUID? = { nil }
 }
 
@@ -23,14 +22,12 @@ protocol TelemetryBackend: AnyObject {
     func start(configuration: TelemetryBackendConfiguration) -> Bool
     func report(_ record: TelemetryRecord)
     func flush()
-    /// Stops sending. Shutdown flushes first; this sends nothing itself.
+    /// Sends nothing. Shutdown flushes first.
     func stop()
-    /// Consent was withdrawn: stops, and cancels requests already started.
+    /// Call when the user withdraws consent. Stops, and cancels the requests that started.
     func discard()
-    /// Waits, until `deadline` at the latest, for the uploads already
-    /// started, and those they start in turn, to finish. Shutdown calls it
-    /// before `stop()`, so a short-lived process's last records go out
-    /// instead of dying with it.
+    /// Waits until `deadline` at the latest for the uploads that started, and the uploads that they start.
+    /// Shutdown calls it before `stop()`, so the last records of a short-lived process go out.
     func waitForUploads(until deadline: DispatchTime)
 }
 
@@ -57,7 +54,7 @@ enum TelemetrySigningKeyStore {
         ]) { _, new in new }
         let addStatus = SecItemAdd(add as CFDictionary, nil)
         if addStatus == errSecDuplicateItem {
-            // Another Chiboard process, starting on the same opt-in, made it first.
+            // A different Chiboard process with the same opt-in made the key first.
             var existing: CFTypeRef?
             let reread = SecItemCopyMatching(query as CFDictionary, &existing)
             guard reread == errSecSuccess, let data = existing as? Data else { throw KeychainError(reread) }
@@ -140,22 +137,19 @@ struct TelemetrySignedBatch {
     private enum EncodingError: Error { case invalidCount }
 }
 
-/// Privacy-preserving first-party transport. It writes each record to the
-/// process-specific queue before attempting a request, and removes it only
-/// after the collector acknowledges it. A record is signed when it is sent,
-/// not when it is queued: the collector accepts a batch signed within the
-/// last day, and a record may wait in the queue for up to a week. No Alibaba
-/// credential enters the app.
+/// A first-party transport that keeps privacy. It writes each record to the queue of the process before a request.
+/// It removes the record only after the collector accepts it.
+/// The backend signs a record when it sends it, not when it queues it.
+/// The collector accepts a batch signed in the last day, but a record can wait in the queue for up to a week.
+/// No Alibaba credential goes into the app.
 final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
-    /// The first wait before a queue that could not reach the collector is
-    /// tried again; each failure in a row doubles it, up to the regular
-    /// aggregation interval.
+    /// The first wait before a new try for a queue that could not reach the collector.
+    /// Each consecutive failure doubles it, up to the regular aggregation interval.
     static let firstRetryDelay: TimeInterval = 60
-    /// Records in another process's queue are sent from here once they are
-    /// this old: that process, open now, sends its own recent ones.
+    /// This process sends the records in the queue of a different process when they are this old.
+    /// If that process is open, it sends its own recent records.
     static let siblingRecordAge: TimeInterval = 5 * 60
     static let concurrentUploads = 3
-    /// How long a queued record is kept.
     static let maximumRecordAge: TimeInterval = 7 * 24 * 60 * 60
 
     private let fileManager: FileManager
@@ -168,14 +162,14 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
     private let inFlight = DispatchGroup()
     private var configuration: TelemetryBackendConfiguration?
     private var signingKey: Curve25519.Signing.PrivateKey?
-    /// Files reserved for an upload, from choosing them to the answer.
+    /// Files reserved for an upload, from their selection to the answer.
     private var uploads: Set<URL> = []
     private var requests: [URL: URLSessionDataTask] = [:]
-    /// Files refused, not delivered, or being sent by another process, and
-    /// when each may be tried again; the files after them go meanwhile.
+    /// Files that were refused, not delivered, or that a different process sends, and the time of the next try.
+    /// The files after them go in the meantime.
     private var held: [URL: Date] = [:]
     private var running = false
-    /// When the scheduled retry fires, while one is.
+    /// The time of the scheduled retry, if there is one.
     private var retryAt: Date?
     private var retryDelay: TimeInterval
 
@@ -241,7 +235,7 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
         }
     }
 
-    /// Sends the queue: every record but those held back until a retry.
+    /// Sends all records in the queue other than the records in `held`.
     func flush() {
         uploadQueued()
     }
@@ -267,9 +261,9 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
         _ = inFlight.wait(timeout: deadline)
     }
 
-    /// Reserves and starts uploads up to the limit: this process's queue,
-    /// then the older records of the other processes' queues, oldest name
-    /// first. Each acceptance or refusal starts the next.
+    /// Reserves and starts uploads up to the limit. First the queue of this process,
+    /// then the older records in the queues of the other processes, oldest name first.
+    /// Each acceptance or refusal starts the next upload.
     private func uploadQueued() {
         guard let configuration = lock.withLock({ running ? self.configuration : nil }) else { return }
         let siblingCutoff = Date().addingTimeInterval(-siblingRecordAge)
@@ -280,8 +274,7 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
                 return created.map { $0 < siblingCutoff } ?? false
             }
         }
-        // Chosen under the lock, so a file a completion just held back, or
-        // another flush just took, is not taken again.
+        // Select under the lock, so that no file that a completion held or a different flush took is taken again.
         let reserved = lock.withLock { () -> [URL] in
             guard running else { return [] }
             let slots = max(0, Self.concurrentUploads - uploads.count)
@@ -292,7 +285,7 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
             }.prefix(slots))
             for file in chosen {
                 uploads.insert(file)
-                // Entered at once, so a shutdown flushing now waits for it.
+                // Enter immediately, so that a shutdown flush waits for this upload.
                 inFlight.enter()
             }
             return chosen
@@ -300,8 +293,8 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
         for file in reserved { upload(file, configuration: configuration) }
     }
 
-    /// A queue's records, oldest name first. One older than a week is
-    /// deleted, not sent, however long this process has run.
+    /// The records of a queue, oldest name first. This deletes a record older than `maximumRecordAge`,
+    /// even if this process ran all that time.
     private func queuedFiles(in cache: URL) -> [URL] {
         let cutoff = Date().addingTimeInterval(-Self.maximumRecordAge)
         return ((try? fileManager.contentsOfDirectory(
@@ -319,12 +312,10 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
         }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
-    /// Sends a reserved file. Every path out releases the reservation and
-    /// leaves the group once.
+    /// Each exit path releases the reservation and leaves the group one time.
     private func upload(_ file: URL, configuration: TelemetryBackendConfiguration) {
-        // Another process sending the same queue (the input method sends
-        // Setup's older records) holds the file's lock while its request is
-        // out; the record goes once.
+        // A different process can send the same queue, as the input method does for the older records of Setup.
+        // It holds the file lock during its request, so the record goes one time.
         let descriptor = open(file.path, O_RDONLY | O_EXLOCK | O_NONBLOCK)
         let finish = { [weak self] (holdUntil: Date?) in
             guard let self else { return }
@@ -335,8 +326,8 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
             }
         }
         guard descriptor >= 0 else {
-            // Taken by another process: tried again in a minute, and the
-            // next file takes the slot. Gone: nothing to do.
+            // If a different process has the file, try again in a minute, and the next file gets the slot.
+            // If the file is gone, do nothing.
             if errno == EWOULDBLOCK {
                 let wake = Date().addingTimeInterval(firstRetryDelay)
                 finish(wake)
@@ -354,7 +345,7 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
               let data = try? FileHandle(fileDescriptor: descriptor, closeOnDealloc: false).readToEnd(),
               let (body, signature) = signedRequest(data, installationID: configuration.installationID, key: key) else {
             let stopped = lock.withLock { !running }
-            // Unreadable, or queued under another identifier: never sendable.
+            // The file cannot be read, or has a different identifier, so it can never go.
             if !stopped { try? fileManager.removeItem(at: file) }
             close(descriptor)
             finish(nil)
@@ -372,7 +363,7 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         let inFlight = inFlight
         let task = session.dataTask(with: request) { [weak self] _, response, error in
-            // Left last, so the uploads an answer starts are waited for too.
+            // Leave last, so that the wait includes the uploads that this answer starts.
             defer { inFlight.leave() }
             guard let self else {
                 close(descriptor)
@@ -380,12 +371,11 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
             }
             let status = (response as? HTTPURLResponse)?.statusCode
             let accepted = status.map { 200..<300 ~= $0 } ?? false
-            // A record the collector refuses, such as one with a value a
-            // collector not yet updated does not know, waits for the next
-            // regular flush; the ones after it go meanwhile.
+            // A refused record waits for the next regular flush, and the records after it go in the meantime.
+            // For example, a collector without an update refuses a value that it does not know.
             let refused = status.map { 400..<500 ~= $0 && $0 != 429 } ?? false
             let cancelled = (error as? URLError)?.code == .cancelled
-            // Removed before the lock is let go, so no other process sends it again.
+            // Remove before the lock is released, so no different process sends it again.
             if accepted { try? self.fileManager.removeItem(at: file) }
             close(descriptor)
             if accepted {
@@ -401,16 +391,14 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
             } else if cancelled {
                 finish(nil)
             } else {
-                // The collector was not reached (offline, or the network not
-                // up yet at login), was busy, or limited the rate: this record
-                // waits for a retry soon, rather than the next regular flush,
-                // and records made meanwhile do not bring it forward.
+                // The collector was offline, busy or limited the rate. At login, the network is often not ready.
+                // This record waits for a retry soon, not for the next regular flush.
+                // New records in the meantime do not make the retry earlier.
                 finish(self.scheduleRetry())
             }
         }
-        // Sharing may have been turned off in another process since this one
-        // last heard: nothing goes without it, under the same identifier.
-        // Checked as the request is registered, which `discard()` cancels.
+        // A different process can turn off sharing before this process gets the notification.
+        // Check consent and the identifier when the request is registered, because `discard()` cancels registered requests.
         let registered = lock.withLock { () -> Bool in
             guard running, configuration.currentInstallationID() == configuration.installationID else { return false }
             requests[file] = task
@@ -425,11 +413,10 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
         }
     }
 
-    /// The request body and its signature, made now with a fresh time and
-    /// the record's own batch identifier. A record an earlier build queued
-    /// already signed is signed again the same way, so one that waited more
-    /// than a day is still accepted; one queued under another identifier is
-    /// not sent.
+    /// Signs the body now, with the current time and the batch identifier of the record.
+    /// Releases up to 0.0.37 (135) queue signed records. This signs them again in the same way,
+    /// so the collector accepts a record that waited more than a day.
+    /// Returns `nil` for a record with a different identifier.
     private func signedRequest(
         _ data: Data,
         installationID: UUID,
@@ -454,7 +441,7 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
         return (batch.body, batch.signature)
     }
 
-    /// Schedules a retry unless one is due, and says when it fires.
+    /// Schedules a retry if none is due. Returns the time of the retry.
     private func scheduleRetry() -> Date {
         let (fireAt, delay) = lock.withLock { () -> (Date, TimeInterval?) in
             if let retryAt { return (retryAt, nil) }
@@ -495,10 +482,9 @@ final class CollectorTelemetryBackend: TelemetryBackend, @unchecked Sendable {
     }
 }
 
-/// A queued record, unsigned: its batch's identifier, kept so a retry of a
-/// batch the collector already stored is recognized; the identifier sharing
-/// had when it was made, so a record left over from before an opt-out is
-/// never sent under the next opt-in's; and its event's fields.
+/// A queued record, not signed.
+/// `batchID` lets the collector recognise a retry of a batch that it stored.
+/// `installationID` keeps a record from before an opt-out from a later opt-in.
 private struct StoredRecord: Codable {
     let batchID: String
     let installationID: String
@@ -506,7 +492,7 @@ private struct StoredRecord: Codable {
 }
 
 extension TelemetryRecord {
-    /// The record as the collector receives it: its fields and its name.
+    /// The record as the collector receives it: its fields and its `event` name.
     var event: [String: String] {
         var event = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.value) })
         event["event"] = name.rawValue

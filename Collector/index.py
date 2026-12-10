@@ -18,9 +18,9 @@ from sls_sink import SLSSink, TemporaryCredentials
 
 _sink: SLSSink | None = None
 _lock = threading.Lock()
-# Batches stored in the last day, and batches being stored now. A batch is
-# claimed before it is stored and released if storing fails, so the client's
-# retry of the same batch is stored rather than refused as a replay.
+# Batches stored in the last day, and batches in storage now.
+# The collector claims a batch before it stores it, and releases the claim if the store fails.
+# Thus a client retry of the same batch is stored, not refused as a replay.
 _recent_batches: dict[str, float] = {}
 _pending_batches: set[str] = set()
 _key_requests: dict[str, deque[float]] = defaultdict(deque)
@@ -132,7 +132,7 @@ def handler(event: bytes, context: Any) -> dict[str, Any]:
         )
         claim = _claim(batch.key_id, batch.batch_id, time.time())
         if claim == "stored":
-            # A retry of a batch stored before, whose answer the client did not get: acknowledged, not stored again.
+            # The client did not get the answer for a stored batch. Accept the retry, but do not store it again.
             return _response(202, {"accepted": True, "batch_id": batch.batch_id})
         if claim == "limited":
             return _response(429, {"accepted": False, "reason": "rate_or_replay"})
@@ -160,7 +160,7 @@ def handler(event: bytes, context: Any) -> dict[str, Any]:
             reason = "storage_rejected"
         return _response(503, {"accepted": False, "reason": reason})
     except Exception:
-        # Do not echo provider errors or request values to the client/logs.
+        # Do not send provider errors or request values to the client or the logs.
         return _response(503, {"accepted": False, "reason": "temporarily_unavailable"})
 
 
@@ -187,8 +187,8 @@ def _store(batch: ValidatedBatch, context: Any) -> dict[str, Any]:
             rollups.append(_rollup(event_row, int(received_at)))
     sink = _get_sink(context)
     sink.put(rows)
-    # Stored after the records: a failure here loses only the long-lived
-    # copy, and the client is not asked to send the batch again.
+    # Store the rollup after the records. A failure here loses only the long-lived copy,
+    # and the client does not send the batch again.
     try:
         sink.put_rollups(rollups)
     except Exception:

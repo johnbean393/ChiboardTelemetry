@@ -126,7 +126,7 @@ def main() -> None:
     version_2 = {path.stem for path in (ROOT / "Contract" / "Fixtures" / "v2").glob("*.json")}
     if version_2 != earlier:
         fail(f"Version 2 fixture set is incomplete: {sorted(version_2)}")
-    # A summary's golden payload is numbers and fixed cases: a fixture holding other text has no place here.
+    # The golden payload of a summary contains only numbers and fixed cases. A fixture with other text is not permitted.
     for name in schema_3 - {"model-download-result", "setup-milestone-documents"}:
         payload = json.loads((ROOT / "Contract" / "Fixtures" / f"{name}.json").read_text())
         named = {"event", "process_role", "release", "macos_version", "environment", "chip_tier", "region"}

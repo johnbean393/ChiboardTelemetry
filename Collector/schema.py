@@ -23,9 +23,7 @@ MAX_BODY_BYTES = 64 * 1024
 MAX_EVENTS_PER_BATCH = 50
 MAX_CLOCK_SKEW_SECONDS = 24 * 60 * 60
 
-# Version 2 added term_summary. Version 3 added the daily typing, performance,
-# and settings summaries, the replay score, model download results, and two
-# setup milestones. The earlier events are unchanged from version 1.
+# Released clients still send versions 1 and 2. An event not in EVENT_SCHEMA_VERSIONS is valid in all versions.
 SCHEMA_VERSIONS = {"1", "2", "3"}
 EVENT_SCHEMA_VERSIONS = {
     "term_summary": {"2", "3"},
@@ -36,8 +34,8 @@ EVENT_SCHEMA_VERSIONS = {
     "model_download_result": {"3"},
 }
 
-# The daily special-term summary: numeric store, shape, lifecycle, firing,
-# and snapshot counts. No field names or carries a term, key, or example.
+# The daily special-term summary: numeric counts of the store, shape, lifecycle, firing and snapshot.
+# No field names or contains a term, key or example.
 TERM_METRICS = (
     "terms_manual_chinese",
     "terms_manual_english",
@@ -105,9 +103,9 @@ TERM_METRICS = (
 TERM_SNAPSHOT_TOKEN_BUCKETS = {"0", "1", "256", "512", "1024", "2048", "4096", "8192"}
 TERM_SNAPSHOT_CAPACITY = 64
 
-# Schema 3's summaries: counts in fixed buckets, switches, and measurements of
-# the Mac. No field names or carries text, a term, a key, a path, or a bundle
-# identifier; an app is one of APP_IDS, the model's own fixed list.
+# The schema 3 summaries: counts in fixed buckets, switches, and measurements of the Mac.
+# No field names or contains text, a term, a key, a path or a bundle identifier.
+# An app is one of APP_IDS, the fixed list of the model.
 TYPING_METRICS = (
     "lines",
     "lines_secure",
@@ -401,7 +399,7 @@ REPLAY_METRICS = (
     "replay_ms_per_line",
 )
 
-# Which model ran and on what class of Mac. Every engine summary carries them.
+# The model and the class of Mac. Each engine summary has these fields.
 DIMENSION_FIELDS = (
     "model_major",
     "model_minor",
@@ -412,8 +410,7 @@ DIMENSION_FIELDS = (
     "chip_tier",
     "memory_gb",
 )
-# Q3_K_M (3) was added after schema 3 shipped: deploy the collector before a
-# release that sends it, since one unknown value rejects the whole event.
+# Deploy a new value here before a release sends it, because one unknown value rejects the whole event.
 MODEL_QUANTIZATIONS = {"0", "3", "4", "5", "6", "8"}
 CONTRACTS = {"0", "3", "4", "5"}
 CHIP_TIERS = {"base", "pro", "max", "ultra", "unknown"}
@@ -435,8 +432,8 @@ DOWNLOAD_SOURCES = {"primary", "mirror", "none"}
 DOWNLOAD_RESULTS = {"success", "failed", "cancelled"}
 DOWNLOAD_ERRORS = {"none", "network", "space", "integrity", "installation", "other"}
 MAX_DOWNLOAD_SECONDS = 7 * 86_400
-# A daily summary covers one day; these are also the events kept, without the
-# installation, for longer than the raw records.
+# A daily summary covers one day. The rollup also keeps these events, without the installation,
+# for longer than the raw records.
 DAILY_EVENTS = {"term_summary", "typing_summary", "performance_summary", "config_snapshot"}
 ROLLUP_EVENTS = DAILY_EVENTS | {"replay_score"}
 
@@ -492,7 +489,7 @@ ENVELOPE_FIELDS = {
 ROLES = {"input_method", "setup", "shortcuts"}
 ENVIRONMENTS = {"prod", "test"}
 BACKENDS = {"metal", "cpu", "none"}
-# Setup pages schema 3 reports; earlier clients never send them.
+# Setup pages that only schema 3 clients report.
 MILESTONES_V3 = {"screen_recording_complete", "documents_complete"}
 MILESTONES = {
     "privacy_preference_saved",

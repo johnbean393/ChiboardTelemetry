@@ -12,8 +12,8 @@ public final class TelemetryConsentStore: @unchecked Sendable {
         static let noticeVersion = "telemetryPrivacyNoticeVersion"
     }
 
-    /// Version 2 describes schema 3's daily typing, performance, and
-    /// settings summaries, the replay score, and model download results.
+    /// Version 2 describes the schema 3 daily typing, performance and settings summaries,
+    /// the replay score, and the model download results.
     public static let currentNoticeVersion = 2
 
     private let defaults: UserDefaults
@@ -40,8 +40,8 @@ public final class TelemetryConsentStore: @unchecked Sendable {
         }
     }
 
-    /// Repairs a missing identifier only when collection is already enabled.
-    /// Merely reading consent while it is unset or disabled never creates one.
+    /// Creates a missing identifier only when collection is enabled.
+    /// A read of consent while it is unset or disabled never creates one.
     public func installationIDCreatingIfNeeded() -> UUID? {
         lock.withLock {
             guard storedStateLocked() == .enabled else { return nil }
@@ -56,7 +56,7 @@ public final class TelemetryConsentStore: @unchecked Sendable {
         }
     }
 
-    /// The identifier while sharing is on; never creates one.
+    /// The identifier while sharing is on. Never creates one.
     public var currentInstallationID: UUID? {
         lock.withLock {
             guard storedStateLocked() == .enabled else { return nil }
@@ -65,8 +65,7 @@ public final class TelemetryConsentStore: @unchecked Sendable {
     }
 
     /// Whether sharing is on under a notice at least as new as `noticeVersion`.
-    /// Someone who opted in under an earlier notice shares only what it
-    /// described until they accept the current one.
+    /// A user who opted in under an earlier notice shares only what it described, until they accept the current notice.
     public func permits(noticeVersion: Int) -> Bool {
         lock.withLock {
             guard storedStateLocked() == .enabled else { return false }
@@ -75,15 +74,13 @@ public final class TelemetryConsentStore: @unchecked Sendable {
         }
     }
 
-    /// Sharing is on under an earlier notice: the user is asked to read the
-    /// current one, and may accept it, keep what they share as it is, or
-    /// turn sharing off.
+    /// Sharing is on under an earlier notice. The user must read the current notice.
+    /// They can accept it, keep their current sharing, or turn off sharing.
     public var needsNoticeReview: Bool {
         state == .enabled && !permits(noticeVersion: Self.currentNoticeVersion)
     }
 
-    /// The user read the current notice and agreed to share what it
-    /// describes. The identifier stays; nothing changes when sharing is off.
+    /// The identifier stays. When sharing is off, this has no effect.
     public func acceptCurrentNotice() {
         let changed = lock.withLock { () -> Bool in
             guard storedStateLocked() == .enabled else { return false }
@@ -94,9 +91,8 @@ public final class TelemetryConsentStore: @unchecked Sendable {
         if changed { broadcastChange() }
     }
 
-    /// Enabling creates the pseudonymous identifier. Disabling or returning to
-    /// unset destroys it immediately; callers should use TelemetryClient's
-    /// consent method so a live SDK is stopped before its caches are purged.
+    /// `.enabled` creates the pseudonymous identifier. `.disabled` and `.unset` destroy it immediately.
+    /// Use the consent method of `TelemetryClient`, so that the backend stops before its caches are purged.
     @discardableResult
     public func setState(_ newState: TelemetryConsentState) -> UUID? {
         let identifier = lock.withLock { () -> UUID? in

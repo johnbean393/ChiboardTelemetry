@@ -56,8 +56,8 @@ enum TelemetryFieldKey: String, CaseIterable {
     case background
 }
 
-/// A field is named by the fixed field keys, or for the special-term
-/// summary, by its fixed metrics; there is no other way to name one.
+/// The name of a field is one of the fixed field keys, or a fixed metric of the special-term summary.
+/// No other names are possible.
 struct TelemetryField: Equatable {
     let name: String
     let value: String
@@ -91,9 +91,7 @@ struct TelemetryField: Equatable {
 }
 
 struct TelemetryRecord: Equatable {
-    /// Version 2 added `term_summary`, and version 3 the daily typing,
-    /// performance, and settings summaries, the replay score, and model
-    /// download results; the earlier events are unchanged.
+    /// The collector accepts only the versions in `SCHEMA_VERSIONS` in `Collector/schema.py`.
     static let schemaVersion = 3
 
     let name: TelemetryRecordName
@@ -181,7 +179,7 @@ enum TelemetryUploadEvent: Equatable {
 }
 
 enum TelemetryRecordFactory {
-    /// A day, whatever its local length.
+    /// One day, in seconds, for all local day lengths.
     static let termSummaryWindowSeconds = 86_400
 
     static func make(
@@ -222,7 +220,7 @@ enum TelemetryRecordFactory {
                 .init(key: .result, value: result.rawValue),
             ])
         case let .termSummary(summary):
-            // Every metric, zeros included, so the field set is always exact.
+            // All metrics, also zeros, so the set of fields is always exact.
             return TelemetryRecord(name: .termSummary, fields: common + [
                 .init(key: .windowSeconds, value: String(termSummaryWindowSeconds)),
             ] + TelemetryTermMetric.allCases.map { .init(metric: $0, value: summary[$0]) })
@@ -252,10 +250,10 @@ enum TelemetryRecordFactory {
         }
     }
 
-    /// A week: a download that took longer is reported as one.
+    /// One week. A longer download is reported as one week.
     static let maximumDownloadSeconds = 7 * 86_400
 
-    /// Every daily summary covers a day, whatever its local length.
+    /// Each daily summary covers one day, for all local day lengths.
     private static let day = [TelemetryField(key: .windowSeconds, value: String(termSummaryWindowSeconds))]
 
     private static func fields(_ dimensions: TelemetryEngineDimensions) -> [TelemetryField] {
